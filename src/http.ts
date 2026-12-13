@@ -167,6 +167,14 @@ const makeMcpPostHandler = (onboarding: boolean) => async (req: Request, res: Re
     return;
   }
 
+  // A session id we no longer know (restart / idle recycle / redeploy wipes the in-memory map). The MCP spec requires
+  // HTTP 404 here: that is the signal that makes the client start a NEW session by itself. A 400 left clients stuck
+  // on the dead id ("missing or invalid mcp-session-id") until the user reconnected by hand.
+  if (sessionId) {
+    jsonRpcError(res, 404, -32001, "Session not found (the server was restarted). Start a new session with an initialize request.");
+    return;
+  }
+
   // New session: only valid on an `initialize` request, and must be authed.
   if (!sessionId && isInitializeRequest(req.body)) {
     const gambotToken = onboarding ? undefined : resolveGambotToken(req);
@@ -208,8 +216,13 @@ app.post("/mcp/onboarding", makeMcpPostHandler(true));
 // DELETE /mcp — explicit session termination.
 async function handleSessionRequest(req: Request, res: Response): Promise<void> {
   const sessionId = req.headers["mcp-session-id"] as string | undefined;
-  if (!sessionId || !transports.has(sessionId)) {
-    jsonRpcError(res, 400, -32000, "Invalid or missing session ID.");
+  if (!sessionId) {
+    jsonRpcError(res, 400, -32000, "Missing mcp-session-id.");
+    return;
+  }
+  if (!transports.has(sessionId)) {
+    // Unknown (expired) session → 404 so the client re-initializes (MCP spec).
+    jsonRpcError(res, 404, -32001, "Session not found (the server was restarted). Start a new session with an initialize request.");
     return;
   }
   await transports.get(sessionId)!.handleRequest(req, res);

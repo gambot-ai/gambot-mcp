@@ -35,6 +35,16 @@ Headers: `Authorization` (your configured value), `X-Gambot-Organization`, `X-Ga
 
 `type` values include `incoming_message`, `message_status`, `template_status_update`, `template_category_update`, `template_quality_update`.
 
+For WhatsApp **Coexistence** numbers (a number that is also used in the WhatsApp Business app) you also get:
+
+| `type` | Meaning | Where in `meta_obj` |
+|---|---|---|
+| `smb_message_echoes` | A message the business sent **from the WhatsApp Business app**. An edit arrives as `type: "edit"`, a deletion as `type: "revoke"` (both with `original_message_id`). `from` = business number, `to` = the customer. | `entry[].changes[].value.message_echoes[]` |
+| `smb_app_state_sync` | A contact added, renamed or removed in the app. | `value.state_sync[]` — `{ type: "contact", action, contact: { phone_number, full_name, first_name } }` |
+| `history` | Chat-history import after connecting a Coexistence number (arrives in batches). | `value.history[]` |
+
+Any other Meta event is forwarded too, with `type` = Meta's `field` name. All of the above follow the `events.other` switch (default `true`); with `other: false` you will not receive them.
+
 Inside `meta_obj` is the standard Meta WhatsApp payload (`entry[].changes[].value`): inbound messages are in `value.messages[]` (with `from`, `id`, `type`, `text.body`), delivery updates in `value.statuses[]` (with `id`, `status`, `recipient_id`). Inspect a real event from `POST /webhooks/test` or your logs before relying on a field.
 
 ## Media (images, video, audio, documents, stickers)
@@ -52,6 +62,8 @@ Media storage is **private** and Meta's own media URL needs a Meta token, so you
   "downloadUrl": "https://gambot.azurewebsites.net/api/v1/media/meta/1234567890?from=972501234567"
 }]
 ```
+Media the business sent from the WhatsApp Business app (`smb_message_echoes`) is listed in the same `media` array, with `"direction": "outbound"`, `from` = the business number and `to` = the customer (its `downloadUrl` uses the customer's number).
+
 Download the file with a `GET` to `downloadUrl` using **the same Gambot API token** (scope `conversations:read`): `Authorization: Bearer gmbt_…` or `X-Api-Key`.
 
 | `format` | Result |

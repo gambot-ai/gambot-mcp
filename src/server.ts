@@ -3,7 +3,7 @@ import { GambotClient, GambotApiError } from "./client.js";
 import { TOOLS, PUBLIC_ONBOARDING_TOOLS } from "./tools.js";
 
 /** Keep in sync with package.json (checked by test/recovery.test.js). */
-export const SERVER_VERSION = "1.12.0";
+export const SERVER_VERSION = "1.13.0";
 
 /**
  * Build an MCP server instance wired to a specific {@link GambotClient}.
@@ -216,8 +216,12 @@ BUILDING BOTS & AUTOMATIONS (creating or upgrading chat bots):
   KNOWLEDGE edits (the safe way): Q&A pairs -> gambot_get_ai_qna (read exact questions) then gambot_upsert_ai_qna (add/update a few, others
      untouched) / gambot_delete_ai_qna; GENERAL KNOWLEDGE text ("מידע כללי") -> gambot_get_ai_knowledge then gambot_set_ai_knowledge (replaces the
      whole text, so read + merge first; the old version is archived). gambot_update_ai.qnAPairs replaces the entire Q&A list - avoid it for small edits.
-  AI ANSWERER BOTOMATION = a step with action "GambotAi" (config below). Best practice: do NOT write it from scratch - gambot_get_bot on the existing
-     'gambot_ai' botomation, change config keys, send it back with gambot_update_bot. Creating a new one with gambot_create_bot is fine too:
+  NEW COLUMNS / CUSTOM FIELDS (contacts, leads, cases, orders): gambot_list_custom_fields first, then gambot_create_custom_fields (label + type text|number|date|boolean|select;
+     same as the app's "+ Add column"; an existing label is skipped, never duplicated). Store values afterwards under 'customFields': { '<key from the response>': value }.
+  AI ANSWERER BOTOMATION = a step with action "GambotAi" (config below). To CHANGE settings of an existing AI action (any tab, any key - also when it is nested
+     inside a menu bot) use gambot_list_ai_actions -> gambot_get_ai_action -> gambot_update_ai_action (set/unset single keys, dryRun first) - never resend the whole bot for that.
+     To create one: do NOT write it from scratch - gambot_get_bot on the existing
+     'gambot_ai' botomation, copy it with your changes via gambot_create_bot. Creating a new one with gambot_create_bot is fine too:
      trigger Step_1 = IncomingMessage with a contactOwner == "Gambot AI" condition (copy the existing one), Step_2 = { type:"action", action:"GambotAi", config:{...} }.
      GambotAi config keys (all optional unless noted; leave out what you don't need):
      - selectedGambotAi (REQUIRED) = the brain id from gambot_list_ai; botInstructions / botRestrictions = extra rules for THIS bot on top of the brain.

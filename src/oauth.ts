@@ -108,16 +108,30 @@ async function validateGambotToken(token: string, baseUrl?: string): Promise<boo
   }
 }
 
-/** In-memory Dynamic Client Registration store. Clients re-register on restart;
- *  issued access tokens keep working because they are self-contained. */
-class InMemoryClientsStore implements OAuthRegisteredClientsStore {
-  private clients = new Map<string, OAuthClientInformationFull>();
+const CLIENT_PREFIX = "gmcli_"; // self-contained registered-client ids
+const CLIENT_TTL_SEC = 60 * 60 * 24 * 365 * 5; // 5 years
+
+interface ClientPayload {
+  typ: "client";
+  info: OAuthClientInformationFull;
+  exp: number;
+}
+
+/** Stateless Dynamic Client Registration store. The client_id we hand out IS the
+ *  sealed registration, so it survives restarts/redeploys and works on any
+ *  instance. (An in-memory Map lost every registration on restart, and clients
+ *  such as Claude mobile / ChatGPT keep their cached client_id and don't
+ *  re-register → "invalid_client: Invalid client_id".) */
+class StatelessClientsStore implements OAuthRegisteredClientsStore {
   getClient(clientId: string): OAuthClientInformationFull | undefined {
-    return this.clients.get(clientId);
+    const p = unseal<ClientPayload>(CLIENT_PREFIX, clientId);
+    if (!p || p.typ !== "client") return undefined;
+    return { ...p.info, client_id: clientId };
   }
   registerClient(client: OAuthClientInformationFull): OAuthClientInformationFull {
-    this.clients.set(client.client_id, client);
-    return client;
+    const exp = Math.floor(Date.now() / 1000) + CLIENT_TTL_SEC;
+    const clientId = seal(CLIENT_PREFIX, { typ: "client", info: client, exp } satisfies ClientPayload);
+    return { ...client, client_id: clientId };
   }
 }
 
@@ -223,7 +237,7 @@ export async function completeAuthorization(
  * (see http.ts) via {@link completeAuthorization}.
  */
 export class GambotOAuthProvider implements OAuthServerProvider {
-  private _clients = new InMemoryClientsStore();
+  private _clients = new StatelessClientsStore();
 
   get clientsStore(): OAuthRegisteredClientsStore {
     return this._clients;

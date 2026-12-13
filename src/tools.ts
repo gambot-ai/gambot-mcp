@@ -81,6 +81,8 @@ export const TOOLS: GambotTool[] = [
       templateId: z.string().describe("Template id/name"),
       variables: z.array(z.string()).optional().describe("Body variables in order (message body only, not the button)"),
       buttonVariables: z.array(z.string()).optional().describe("Value(s) for a dynamic URL button (a URL ending in {{1}}) — e.g. a per-recipient link suffix. Applied to the template's first dynamic URL button. Without it the template's example value is sent."),
+      headerMediaUrl: z.string().url().optional().describe("For a template whose header is a DOCUMENT / IMAGE / VIDEO: a public https link to THIS recipient's file (e.g. their invoice PDF). The header type comes from the template. Without it the template's sample file is sent to everyone."),
+      headerFilename: z.string().optional().describe("File name the customer sees on a DOCUMENT header, e.g. 'invoice-1234.pdf' (default: the end of the link when it looks like a file name)."),
       country: z.string().optional().describe("ISO-3166 alpha-2 (e.g. 'US','IL') to internationalize a local/national number in `to`. Optional if the organization has a saved country (set at onboarding)."),
     },
     run: (c, a) =>
@@ -89,6 +91,8 @@ export const TOOLS: GambotTool[] = [
         templateId: a.templateId,
         variables: a.variables,
         buttonVariables: a.buttonVariables,
+        headerMediaUrl: a.headerMediaUrl,
+        headerFilename: a.headerFilename,
         country: a.country,
       }),
   },
@@ -492,6 +496,44 @@ export const TOOLS: GambotTool[] = [
     run: (c) => c.get("/contacts/fields"),
   },
   {
+    name: "gambot_list_custom_fields",
+    title: "List custom fields / columns (contacts, leads, cases, orders)",
+    description:
+      "List the CUSTOM (dynamic) fields - the extra table columns / form fields - of one entity: contacts, leads, cases (support tickets / 'pniyot') or orders. " +
+      "Returns [{ key, columnKey, label, type, options?, section }]. `key` is what you send under 'customFields' when you create/update a record. " +
+      "Check this BEFORE gambot_create_custom_fields so you do not create a field that already exists.",
+    inputSchema: {
+      entity: z.enum(["contacts", "leads", "cases", "orders"]).describe("Which entity's custom fields to list."),
+    },
+    run: (c, a) => c.get("/custom-fields", { entity: a.entity }),
+  },
+  {
+    name: "gambot_create_custom_fields",
+    title: "Create custom fields / columns (contacts, leads, cases, orders)",
+    description:
+      "Create new custom (dynamic) fields = new columns on contacts, leads, cases (support tickets / 'pniyot') or orders - the same as the app's '+ Add column'. " +
+      "The field shows up immediately as a form field AND as a table column. Create several at once with `fields`. " +
+      "type: text (default) | number | date | boolean | select (select needs `options`, the list of choices). " +
+      "A label that already exists on that entity is NOT created again (it comes back under `skipped` with its key). " +
+      "Afterwards store values with the entity's create/update tool under 'customFields': { '<key>': value } (the response returns each field's key). " +
+      "Do this only when the user asked for new columns / a place to store data that has no field yet; run gambot_list_custom_fields first.",
+    inputSchema: {
+      entity: z.enum(["contacts", "leads", "cases", "orders"]).describe("Which entity gets the new column(s)."),
+      fields: z
+        .array(
+          z.object({
+            label: z.string().describe("Column name as the user sees it (any language), max 80 chars."),
+            type: z.enum(["text", "number", "date", "boolean", "select"]).optional().describe("Default text."),
+            options: z.array(z.string()).optional().describe("Required for type 'select': the allowed choices."),
+          })
+        )
+        .min(1)
+        .max(50)
+        .describe("The columns to create."),
+    },
+    run: (c, a) => c.post("/custom-fields", { entity: a.entity, fields: a.fields }),
+  },
+  {
     name: "gambot_create_contact",
     title: "Create contact",
     description:
@@ -541,7 +583,7 @@ export const TOOLS: GambotTool[] = [
       "activity. THIS is the tool for 'who are my contacts', 'find the contact named/phoned/emailed X', 'contacts tagged " +
       "VIP', 'contacts with conversation status Open', 'contacts owned by agent Y'. Each item: phoneNumber, name, email, " +
       "tags, conversationStatus (Open/In Process/Closed), conversationCategory, ownerId, ownerName, consent, isSpam, " +
-      "isCtwa, lastMessage (preview), lastMessageTime, createdOn. The response also includes a `summary` aggregated over " +
+      "isCtwa, lastMessage (preview), lastMessageTime, createdOn, customFields ({ fieldKey: value } of the org's custom fields that have a value). The response also includes a `summary` aggregated over " +
       "the WHOLE filtered set (not just the current page) â€” { total, consent:{ optedIn, optedOut, unknown }, spam, ctwa, " +
       "byStatus } â€” so you can answer 'how many contacts do I have / how many opted-in vs unsubscribed / how many are spam / " +
       "how many came from ads' from ONE call without paging. For ONE contact's full record use gambot_get_contact; for " +
@@ -574,7 +616,9 @@ export const TOOLS: GambotTool[] = [
       "and category (`lastConversationCategory`). " +
       "Use gambot_set_contact_consent to opt a contact in/out, and gambot_mark_contact_spam to flag spam. " +
       "When the contact came from a Click-to-WhatsApp (CTWA) ad, the response also carries the referral/ad fields " +
-      "(referralSourceId, referralHeadline, referralPlatform, etc.).",
+      "(referralSourceId, referralHeadline, referralPlatform, etc.). " +
+      "`customFields` holds the values of the org's custom (dynamic) fields as { fieldKey: value } (only fields that have a value); " +
+      "see gambot_list_custom_fields / gambot_get_contact_fields for their labels and types.",
     inputSchema: { phone },
     run: (c, a) => c.get(`/contacts/${encodeURIComponent(a.phone)}`),
   },
@@ -1426,11 +1470,13 @@ export const TOOLS: GambotTool[] = [
     description:
       "Create a follow-up document from an EXISTING invoice/document: a receipt (×§×‘×œ×”) after payment, a combined/tax invoice, a credit invoice (×—×©×‘×•× ×™×ª ×–×™×›×•×™), a credit receipt, a delivery or return note. " +
       "Receipts and credits may be PARTIAL (partialAmount) â€” the source keeps a running balance (paidAmount / balanceDue / paymentStatus open|partial|paid); a credit cannot exceed what is still owed. " +
+      "Only legally valid follow-ups are accepted (Israeli VAT law): order/work order -> delivery note, transaction invoice, tax invoice, combined; delivery note -> tax invoice, combined, return note; return note -> credit invoice; transaction invoice -> tax invoice, combined; tax invoice -> receipt (only for the open balance) or credit invoice (never a combined); combined (tax invoice + receipt) -> credit invoice only (a balance receipt only for a legacy partly-paid one); receipt -> credit receipt (refund, up to the receipt amount); a credit is never credited again. Nothing can follow a cancelled / fully credited document. " +
+      "A partial credit leaves the original document valid and unchanged: it records creditedAmount + a link, and the remainder can still be credited; a full credit marks it cancelled. " +
       "Creates a DRAFT by default; issue=true also issues it (irreversible â€” confirm first). Returns the new invoiceId.",
     inputSchema: {
       invoiceId: z.string().describe("The source document id."),
       targetType: z
-        .enum(["receipt", "combined", "tax_invoice", "credit_invoice", "credit_receipt", "delivery_note", "return_note"])
+        .enum(["receipt", "combined", "tax_invoice", "credit_invoice", "credit_receipt", "delivery_note", "return_note", "transaction"])
         .describe("The document to create."),
       partialAmount: z.number().optional().describe("Partial receipt/credit amount (omit for the full remaining amount)."),
       issue: z.boolean().optional().describe("Issue it right away (default false = draft)."),
@@ -1591,6 +1637,97 @@ export const TOOLS: GambotTool[] = [
     run: (c, a) => {
       const { templateId, ...body } = a;
       return c.post(`/documents/${encodeURIComponent(templateId)}/link`, body);
+    },
+  },
+  {
+    name: "gambot_create_signature_request",
+    title: "Create & send e-signature request",
+    description:
+      "Create a REAL digital-signature request from a document template (list templates with gambot_list_documents) and, by default, SEND each signer their personal signing link over WhatsApp. " +
+      "Required: templateId + at least one signer (signers[] with name/phone/email, or simply contactPhone [+ contactName/contactEmail]). Optional: leadId / variables to pre-fill template fields, language, expiresInDays (default 30), sequential, message (custom text placed before the link), from (sender number), send=false to only create and get the links. " +
+      "Returns { documentId, signers:[{ name, phone, role, url, delivery:{ sent, messageId | error } }] }. Track the result with gambot_get_signature. " +
+      "Free-text delivery needs an open 24h WhatsApp window; when delivery.error='conversation_closed' (requiresTemplate=true) the url is still returned — send it with an approved template via gambot_send_template (buttonVariables / variables) or share it another way. " +
+      "Confirm the recipient with the user before sending; never guess a phone number.",
+    inputSchema: {
+      templateId: z.string(),
+      signers: z
+        .array(z.object({ name: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), role: z.string().optional() }))
+        .optional(),
+      contactPhone: z.string().optional().describe("Single-signer shortcut (E.164)."),
+      contactName: z.string().optional(),
+      contactEmail: z.string().optional(),
+      leadId: z.string().optional(),
+      variables: z.record(z.string()).optional(),
+      documentName: z.string().optional(),
+      language: z.string().optional(),
+      expiresInDays: z.number().int().optional(),
+      sequential: z.boolean().optional().describe("Require signers to sign in order."),
+      send: z.boolean().optional().describe("Default true. false = create only and return the links."),
+      message: z.string().optional().describe("Custom message text; the link is appended."),
+      from: z.string().optional().describe("Sender number (phoneNumberId or display number) in a multi-number org."),
+      country: z.string().optional(),
+    },
+    run: (c, a) => c.post("/signatures", a),
+  },
+  {
+    name: "gambot_send_signature",
+    title: "Send / resend signing link",
+    description:
+      "Send (or re-send) the signing link of an EXISTING signature document over WhatsApp. By default every signer that has a phone and has not signed yet gets their own link; pass signerRole for one signer, and/or phone to send to a different number. " +
+      "Returns { documentId, signers:[{ name, role, url, delivery:{ sent, error? } }] }. Same 24h-window rule as gambot_send_text (see delivery.requiresTemplate).",
+    inputSchema: {
+      documentId: z.string(),
+      signerRole: z.string().optional(),
+      phone: z.string().optional(),
+      message: z.string().optional(),
+      from: z.string().optional(),
+      country: z.string().optional(),
+    },
+    run: (c, a) => {
+      const { documentId, ...body } = a;
+      return c.post(`/signatures/${encodeURIComponent(documentId)}/send`, body);
+    },
+  },
+  {
+    name: "gambot_send_document",
+    title: "Send document fill link",
+    description:
+      "Create a personal fill link (a digital document form) from a document template for a contact and SEND it over WhatsApp. Required: templateId + contactPhone. Optional: leadId / variables to pre-fill, documentName, language, expiresInDays, message, from. " +
+      "Returns { url, documentId, delivery:{ sent, messageId | error } }; results come back via gambot_get_document_submissions. For a signature (not just a fill form) use gambot_create_signature_request. " +
+      "Same 24h-window rule as gambot_send_text — on delivery.error='conversation_closed' the url is still returned.",
+    inputSchema: {
+      templateId: z.string(),
+      contactPhone: z.string(),
+      leadId: z.string().optional(),
+      variables: z.record(z.string()).optional(),
+      documentName: z.string().optional(),
+      language: z.string().optional(),
+      expiresInDays: z.number().int().optional(),
+      message: z.string().optional(),
+      from: z.string().optional(),
+      country: z.string().optional(),
+    },
+    run: (c, a) => {
+      const { templateId, ...body } = a;
+      return c.post(`/documents/${encodeURIComponent(templateId)}/send`, body);
+    },
+  },
+  {
+    name: "gambot_send_form",
+    title: "Send web form link",
+    description:
+      "Send the public link of a web form (gambot_list_forms) to a recipient over WhatsApp. Required: formId + to (E.164). Optional: message (custom text before the link), from. " +
+      "Returns { url, delivery:{ sent, messageId | error } }. Submissions are read with gambot_get_form_submissions. Same 24h-window rule as gambot_send_text — on delivery.error='conversation_closed' the url is still returned.",
+    inputSchema: {
+      formId: z.string(),
+      to: phone,
+      message: z.string().optional(),
+      from: z.string().optional(),
+      country: z.string().optional(),
+    },
+    run: (c, a) => {
+      const { formId, ...body } = a;
+      return c.post(`/forms/${encodeURIComponent(formId)}/send`, body);
     },
   },
 
@@ -2118,8 +2255,8 @@ export const TOOLS: GambotTool[] = [
       "Run a webhook-triggered botomation NOW, as if an external system had POSTed to its webhook URL - but through Gambot's own API, " +
       "so no outbound call from your sandbox is needed (no site permissions to configure). Pass webhookName (from gambot_list_webhook_bots) " +
       "and payload (the JSON fields the automation expects - include the contact phone as phone / phoneNumber). " +
-      "Returns { runId, status: 'completed'|'running', response? }: `response` is the automation's own Response output when it defines one; " +
-      "'running' means a long flow continues in the background. Errors: not_found (unknown webhookName), bot_inactive (turn it on with gambot_set_bot_status first). " +
+      "Returns { runId, status: 'completed'|'failed'|'running', response?, failedSteps? }: `response` is the automation's own Response output when it defines one; " +
+      "'running' means a long flow continues in the background; 'failed' means a step failed (see failedSteps[].error) - report it as a failure, NOT as success. Errors: not_found (unknown webhookName), bot_inactive (turn it on with gambot_set_bot_status first). " +
       "This really executes the automation (it may send WhatsApp messages) - confirm with the user before running it for real contacts.",
     inputSchema: {
       webhookName: z.string().describe("The trigger's webhook name, exactly as returned by gambot_list_webhook_bots."),
@@ -2338,6 +2475,80 @@ export const TOOLS: GambotTool[] = [
       bot: z.record(z.any()).describe("The full botomation object (as returned by gambot_get_bot) with your changes."),
     },
     run: (c, a) => c.patch(`/bots/${encodeURIComponent(a.botId)}`, { bot: a.bot }),
+  },
+
+  // -- Gambot AI ACTION settings (every tab / every value of the AI step inside a bot) --------------------
+  // The AI ACTION = a botomation step with action "GambotAi" (the editor with the tabs: Base settings, Price list,
+  // Calendar, Goals, Automatic actions, What the bot sends, System data, Questionnaire, Knowledge, Document generation,
+  // Media, Follow-up, Website learning, External APIs, Conversation end & hand-off). It can be a standalone AI bot
+  // OR sit inside a menu bot. These tools read/edit ONE key at a time without replacing the whole bot.
+  {
+    name: "gambot_list_ai_actions",
+    title: "List bots that contain a Gambot AI action",
+    description:
+      "List every bot that contains a Gambot AI ACTION (step 'GambotAi') and where each one sits (stepPath), with its display name, model " +
+      "and activism mode. Includes AI actions nested inside menu bots (e.g. a menu branch that hands the chat to the AI). " +
+      "Use it to find which bot to edit, then gambot_get_ai_action / gambot_update_ai_action.",
+    inputSchema: {},
+    run: (c) => c.get("/ai-actions"),
+  },
+  {
+    name: "gambot_get_ai_action",
+    title: "Get Gambot AI action settings (by tab)",
+    description:
+      "Read the settings of the Gambot AI action(s) inside one bot, grouped by the SAME TABS as the Bot Builder editor: " +
+      "setup (base settings: name, instructions, restrictions, model, activism mode, hours, default replies, phone call), pricing, calendar, goals, triggers, " +
+      "communication, database, questionnaire, information, generation, media, proactive, scraping, apis, completion (conversation end, extraction, human hand-off). " +
+      "Each tab returns `values` (what is set now) and `notSet` (valid keys not set yet); keys outside the known tabs are under `otherKeys`. " +
+      "Large values (e.g. a long price list) are truncated - ask for them with `keys` or `full`. " +
+      "If the bot has several AI actions, each has a stepPath (pass it back to gambot_update_ai_action).",
+    inputSchema: {
+      botId: z.string().describe("Bot id (from gambot_list_ai_actions or gambot_list_bots)."),
+      tab: z
+        .enum(["setup", "pricing", "calendar", "goals", "triggers", "communication", "database", "questionnaire", "information", "generation", "media", "proactive", "scraping", "apis", "completion"])
+        .optional()
+        .describe("Return only this tab."),
+      keys: z.array(z.string()).optional().describe("Return only these config keys, always in full (e.g. ['serviceTypes'])."),
+      full: z.boolean().optional().describe("Do not truncate large values."),
+      stepPath: z.string().optional().describe("Which AI action when the bot has several (from the previous call)."),
+    },
+    run: (c, a) =>
+      c.get(`/bots/${encodeURIComponent(a.botId)}/ai-actions`, {
+        tab: a.tab,
+        keys: Array.isArray(a.keys) && a.keys.length ? a.keys.join(",") : undefined,
+        full: a.full,
+        stepPath: a.stepPath,
+      }),
+  },
+  {
+    name: "gambot_update_ai_action",
+    title: "Update Gambot AI action settings (any tab, any value)",
+    description:
+      "Change ANY setting of a Gambot AI action - any tab, any key - without touching the rest of the bot. Only the keys you name change. " +
+      "Workflow: gambot_list_ai_actions -> gambot_get_ai_action (see current values + valid keys per tab) -> this tool (use dryRun=true first for risky edits; it returns the before/after diff and saves nothing). " +
+      "`set` = { key: newValue }. A key replaces that key's whole value (lists too), so for a list read it first and send the full merged list - " +
+      "or edit one item with a path key such as \"conversationGoals[1].description\" / \"aiHttpTools[0].url\" (use index == length to append). " +
+      "`unset` = [keys] removes a key (back to default). Values are type-checked against the current value (\"true\" -> true, \"25\" -> 25; a JSON string is accepted for a list/object). " +
+      "activismMode must be answer_only | semi | full_active. AutoTags is generated by the server and cannot be edited. " +
+      "A key that is not a known editor key is rejected (typo guard) unless allowUnknownKeys=true. " +
+      "If the bot has several AI actions pass stepPath. Applies to the next messages; anyone with this action open in the Bot Builder must reload it first or a later save there overwrites the change. " +
+      "Example: set={ botInstructions:'...', activismMode:'semi', enableQuoteGeneration:true, maxMessages:20 }, unset=['doNotRespondWhen'].",
+    inputSchema: {
+      botId: z.string().describe("Bot id (from gambot_list_ai_actions)."),
+      set: z.record(z.any()).optional().describe("Config keys (or paths like 'conversationGoals[1].description') -> new value."),
+      unset: z.array(z.string()).optional().describe("Config keys (or paths) to remove."),
+      stepPath: z.string().optional().describe("Required only when the bot has more than one AI action (from gambot_get_ai_action)."),
+      dryRun: z.boolean().optional().describe("Validate and return the before/after diff without saving."),
+      allowUnknownKeys: z.boolean().optional().describe("Accept a top-level key that is not in the editor's known key list. Default false."),
+    },
+    run: (c, a) =>
+      c.patch(`/bots/${encodeURIComponent(a.botId)}/ai-action`, {
+        set: a.set,
+        unset: a.unset,
+        stepPath: a.stepPath,
+        dryRun: a.dryRun,
+        allowUnknownKeys: a.allowUnknownKeys,
+      }),
   },
   {
     name: "gambot_delete_bot",
@@ -2945,21 +3156,27 @@ export const TOOLS: GambotTool[] = [
       "plus request headers X-Gambot-Organization and X-Gambot-Event. Provide the destination `url` (https recommended); optionally an `authHeader` " +
       "we send verbatim as the Authorization header on every call, and `events` toggles to choose which event types to receive (all on by default). " +
       "This is the programmatic equivalent of Settings â†’ Event Forwarding, so it also shows up in the console. " +
-      "After registering, verify it with gambot_test_webhook. To stop delivery use gambot_delete_webhook.",
+      "BUSINESS EVENTS (opt-in, off by default): pass `subscribe` (e.g. ['signature.signed','form.submitted','payment.succeeded','invoice.issued','document.submitted']) to ALSO receive those events at the same URL. " +
+      "They arrive as { type, event, eventId, organization, receivedAt, data:{...} } (no meta_obj); use X-Gambot-Message-Id / eventId to de-duplicate. Omit `subscribe` to keep the current subscription. " +
+      "After registering, verify it with gambot_test_webhook (pass event to preview a business event's payload). To stop delivery use gambot_delete_webhook.",
     inputSchema: {
       url: z.string().describe("Destination URL that will receive POSTs, e.g. https://your-server.com/webhook"),
+      subscribe: z
+        .array(z.enum(["signature.signed", "document.submitted", "form.submitted", "payment.succeeded", "invoice.issued"]))
+        .optional()
+        .describe("Business events to receive in addition to WhatsApp events (replaces the current list). signature.signed = all signers signed; document.submitted = a fill-only document form was completed; form.submitted = a web form submission; payment.succeeded = a payment was completed; invoice.issued = an accounting document was issued."),
       authHeader: z.string().optional().describe("Optional value sent verbatim as the Authorization header on every call (e.g. 'Bearer my-secret')."),
       events: z
         .object({
           incomingMessage: z.boolean().optional().describe("Forward incoming WhatsApp messages (default true)."),
           messageStatus: z.boolean().optional().describe("Forward message status: sent/delivered/read/failed (default true)."),
           templateStatus: z.boolean().optional().describe("Forward template change/approval updates (default true)."),
-          other: z.boolean().optional().describe("Forward any other Meta events (default true)."),
+          other: z.boolean().optional().describe("Forward every other Meta event (default true): messages sent from the WhatsApp Business app (smb_message_echoes), contact add/rename/remove in the app (smb_app_state_sync), chat-history import (history), account_update, ..."),
         })
         .optional()
         .describe("Which event types to forward. Omit to receive everything."),
     },
-    run: (c, a) => c.post("/webhooks/forward", { url: a.url, authHeader: a.authHeader, events: a.events }),
+    run: (c, a) => c.post("/webhooks/forward", { url: a.url, authHeader: a.authHeader, events: a.events, subscribe: a.subscribe }),
   },
   {
     name: "gambot_get_webhook",
@@ -2986,8 +3203,12 @@ export const TOOLS: GambotTool[] = [
     inputSchema: {
       url: z.string().optional().describe("Optional override URL to test instead of the registered one (lets you test before registering)."),
       authHeader: z.string().optional().describe("Optional Authorization header to send with the override URL test."),
+      event: z
+        .enum(["signature.signed", "document.submitted", "form.submitted", "payment.succeeded", "invoice.issued"])
+        .optional()
+        .describe("Send a sample of this BUSINESS event (its real payload shape, test:true) instead of the default incoming_message sample."),
     },
-    run: (c, a) => c.post("/webhooks/test", { url: a.url, authHeader: a.authHeader }),
+    run: (c, a) => c.post("/webhooks/test", { url: a.url, authHeader: a.authHeader, event: a.event }),
   },
 
   // â”€â”€ Connections (connected integrations) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -3009,6 +3230,7 @@ export const TOOLS: GambotTool[] = [
     title: "Send email",
     description:
       "Send a single email over a connected Google/Microsoft mailbox (Settings â†’ Connections). Provide to, subject and body. " +
+      "Sends ONLY from the organization's own connected mailbox (never Gambot's shared mailbox); with none connected it fails with no_mailbox_connected, an unknown connection returns the available ones. The reply includes connectionId + from. " +
       "Set isHtml=false for plain text. Optionally cc/bcc and a provider ('google'/'microsoft' or a connection id; blank â‡’ first available).",
     inputSchema: {
       to: z.string().describe("Recipient email address."),

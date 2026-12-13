@@ -39,6 +39,7 @@ MCP sequence: `gambot_check_window` → `gambot_send_text` or `gambot_send_templ
 ```
 - `templateId` is the template id or name from `GET /templates`, and it must be `APPROVED`.
 - `variables` fill `{{1}}`, `{{2}}` … in order. Fetch them with `GET /templates/{id}/variables` and ask the user for any value you do not have. Wrong count → `MISSING_TEMPLATE_VARIABLES`.
+- Template with a **DOCUMENT / IMAGE / VIDEO header** (e.g. an invoice PDF): add `"headerMediaUrl": "https://…"` (a public https link to THIS recipient's file) and, for documents, `"headerFilename": "invoice-1234.pdf"`. The header type is taken from the template. Without `headerMediaUrl` every recipient gets the template's sample file. A template with no media header → `no_media_header`; a non-https link → `invalid_header_media_url`.
 
 ## Delivery status
 

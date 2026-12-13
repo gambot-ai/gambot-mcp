@@ -23,7 +23,7 @@ Error (branch on `code`, not on prose):
 | Method & path | Scope | Purpose |
 |---|---|---|
 | `POST /messages/send-text` | `messages:send` | Free text. Only inside the 24-hour window. Body: `{ "to", "text", "from"? }` |
-| `POST /messages/send-template` | `messages:send` | Approved template. Body: `{ "to", "templateId", "variables"?: [], "from"? }` |
+| `POST /messages/send-template` | `messages:send` | Approved template. Body: `{ "to", "templateId", "variables"?: [], "buttonVariables"?, "headerMediaUrl"?, "headerFilename"?, "from"? }` (`headerMediaUrl` = public https link to this recipient's PDF / image / video for a template with a media header) |
 | `GET /messages/{messageId}/status?phone=` | `conversations:read` | Delivery status: sent / delivered / read / failed |
 | `GET /conversations/{phone}/window` | `conversations:read` | Is the 24-hour window open? Returns `windowOpen`, `canSendFreeText`, `requiresTemplate`, `recommendation` |
 | `GET /conversations/{phone}/messages` | `conversations:read` | Message history for a contact (media messages carry `mediaId` + an authenticated `mediaUrl`) |
