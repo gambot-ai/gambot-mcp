@@ -3,7 +3,7 @@ import { GambotClient, GambotApiError } from "./client.js";
 import { TOOLS, PUBLIC_ONBOARDING_TOOLS } from "./tools.js";
 
 /** Keep in sync with package.json (checked by test/recovery.test.js). */
-export const SERVER_VERSION = "1.13.0";
+export const SERVER_VERSION = "1.14.0";
 
 /**
  * Build an MCP server instance wired to a specific {@link GambotClient}.
@@ -261,7 +261,7 @@ EMAIL (templates, test, campaigns) - everything the web app's Email section can 
 - CRM audience: contactFilters = { logic:'AND'|'OR', filters:[ TAG { filterType:'group', operator:'equals', groupValue:['<tag name>'] }, FIELD { filterType:'contactField', fieldName:'<field key>',
   operator:'equals', value:'<text>' } ] }. A Boolean field uses value 'true'/'false' ('false' also matches contacts where it was never set). Call gambot_get_email_audience_preview FIRST - it returns
   how many people will receive it (willReceive) + a sample, and rejects an invalid filter with the reason; gambot_create_email_campaign (draft unless run=true) then returns the same recipientCount.
-- Sending to a list is a BULK ACTION: confirm audience + content with the user, send a test, then run. A single transactional mail = gambot_send_email.
+- Sending to a list is a BULK ACTION: confirm audience + content with the user, send a test, then run. A single transactional mail = gambot_send_email (it can carry files: attachments = [{ name, url | contentBase64 }], up to 10 files / 10MB; a url may be the one returned by gambot_upload_email_media).
 - Emails go out over the org's connected Google/Microsoft mailbox (Settings -> Connections); without one, sending fails with a clear error.
 
 ACCOUNTING DOCUMENTS (חשבוניות / קבלות) - these are REAL, legally numbered documents, not drafts of a text:

@@ -3231,7 +3231,7 @@ export const TOOLS: GambotTool[] = [
     description:
       "Send a single email over a connected Google/Microsoft mailbox (Settings â†’ Connections). Provide to, subject and body. " +
       "Sends ONLY from the organization's own connected mailbox (never Gambot's shared mailbox); with none connected it fails with no_mailbox_connected, an unknown connection returns the available ones. The reply includes connectionId + from. " +
-      "Set isHtml=false for plain text. Optionally cc/bcc and a provider ('google'/'microsoft' or a connection id; blank â‡’ first available).",
+      "Set isHtml=false for plain text. Optionally attach files (attachments: url or contentBase64 per file, up to 10 files / 10MB total). Optionally cc/bcc and a provider ('google'/'microsoft' or a connection id; blank â‡’ first available).",
     inputSchema: {
       to: z.string().describe("Recipient email address."),
       subject: z.string().describe("Email subject."),
@@ -3239,10 +3239,21 @@ export const TOOLS: GambotTool[] = [
       isHtml: z.boolean().optional().describe("Whether body is HTML (default true)."),
       cc: z.array(z.string()).optional().describe("Optional CC recipients."),
       bcc: z.array(z.string()).optional().describe("Optional BCC recipients."),
+      attachments: z
+        .array(
+          z.object({
+            name: z.string().optional().describe("File name as the recipient sees it (e.g. quote.pdf). Defaults to the url's file name."),
+            contentType: z.string().optional().describe("MIME type (e.g. application/pdf). Guessed from the file name when omitted."),
+            url: z.string().optional().describe("Public http(s) url of the file (e.g. the url returned by gambot_upload_email_media kind=attachment). Gambot downloads it."),
+            contentBase64: z.string().optional().describe("The file itself, base64-encoded. Use this OR url."),
+          })
+        )
+        .optional()
+        .describe("Optional files to attach: up to 10 files, 10MB in total. Each needs url or contentBase64."),
       provider: z.string().optional().describe("Which mailbox to send from: 'google'/'microsoft' or a connection id. Blank â‡’ first available."),
     },
-    run: (c, a) =>
-      c.post("/email/send", {
+    run: async (c, a) => {
+      const res: any = await c.post("/email/send", {
         to: a.to,
         subject: a.subject,
         body: a.body,
@@ -3250,7 +3261,19 @@ export const TOOLS: GambotTool[] = [
         cc: a.cc,
         bcc: a.bcc,
         provider: a.provider,
-      }),
+        attachments: a.attachments,
+      });
+      // An older backend silently ignores `attachments` and would send the mail WITHOUT the files; the current one confirms
+      // how many it attached (data.attachmentCount). Never let the agent assume the files went out when the server did not say so.
+      const wanted = Array.isArray(a.attachments) ? a.attachments.length : 0;
+      if (wanted > 0 && res?.data?.attachmentCount !== wanted) {
+        return {
+          ...res,
+          warning: `The email was sent, but the server did not confirm all ${wanted} attachment(s) (attachmentCount=${res?.data?.attachmentCount ?? "missing"}). The files may be MISSING from the email - tell the user and do not claim they were attached.`,
+        };
+      }
+      return res;
+    },
   },
   // ── Email templates (תבניות מייל) ───────────────────────────────────────────
   {
@@ -3338,7 +3361,7 @@ export const TOOLS: GambotTool[] = [
     title: "Upload email image / attachment",
     description:
       "Host a file so it can be used in an email (max 10MB, any file type). Provide a public `url` (Gambot downloads and re-hosts it) OR `contentBase64`. " +
-      "kind='attachment' (default) → returns `attachment` { name, contentType, url } to pass in a template's / inline campaign's `attachments` (PDF, DOCX, XLSX…). " +
+      "kind='attachment' (default) → returns `attachment` { name, contentType, url } to pass in a template's / inline campaign's / single email's (gambot_send_email) `attachments` (PDF, DOCX, XLSX…). " +
       "kind='image' → returns `url` and `markdown` (![name](url)): paste the markdown into a plain-text body, or use the url in an <img src> of an HTML body.",
     inputSchema: {
       url: z.string().optional().describe("Public http(s) URL of the file to host."),
