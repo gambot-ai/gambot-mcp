@@ -216,3 +216,203 @@ test('skill: SKILL.md frontmatter is spec-compliant and name matches its directo
     readFileSync(new URL(`../skills/gambot-whatsapp/references/${ref}.md`, import.meta.url), 'utf8');
   }
 });
+
+// ── Customers (לקוחות) ─────────────────────────────────────────────────────────────────────────
+const CUSTOMER_TOOLS = [
+  'gambot_list_customers', 'gambot_get_customer', 'gambot_get_customer_overview', 'gambot_create_customer',
+  'gambot_update_customer', 'gambot_delete_customer', 'gambot_list_customer_contacts', 'gambot_link_customer_contact',
+  'gambot_unlink_customer_contact', 'gambot_convert_contact_to_customer', 'gambot_convert_lead_to_customer',
+];
+
+// A client that records the single call a tool makes: { method, path, query | body }.
+function recordingClient() {
+  const calls = [];
+  const c = new GambotClient({ token: 'gmbt_x' });
+  c.get = async (path, query) => (calls.push({ method: 'GET', path, query }), { success: true });
+  c.post = async (path, body) => (calls.push({ method: 'POST', path, body }), { success: true });
+  c.patch = async (path, body) => (calls.push({ method: 'PATCH', path, body }), { success: true });
+  c.del = async (path) => (calls.push({ method: 'DELETE', path }), { success: true });
+  return { c, calls };
+}
+const tool = (name) => TOOLS.find((t) => t.name === name);
+
+test('customers: every tool is registered once, with a description and an input schema', () => {
+  for (const n of CUSTOMER_TOOLS) {
+    const matches = TOOLS.filter((t) => t.name === n);
+    assert.equal(matches.length, 1, `${n} must be registered exactly once`);
+    assert.ok(matches[0].description.length > 40, `${n} needs a real description`);
+    assert.equal(typeof matches[0].inputSchema, 'object');
+  }
+});
+
+test('customers: annotations - list/get are read-only, delete is destructive, writes/convert are neither', () => {
+  for (const n of ['gambot_list_customers', 'gambot_get_customer', 'gambot_get_customer_overview', 'gambot_list_customer_contacts']) {
+    assert.equal(inferAnnotations(n).readOnlyHint, true, n);
+    assert.equal(inferAnnotations(n).destructiveHint, false, n);
+  }
+  assert.equal(inferAnnotations('gambot_delete_customer').destructiveHint, true);
+  for (const n of ['gambot_create_customer', 'gambot_update_customer', 'gambot_link_customer_contact', 'gambot_unlink_customer_contact', 'gambot_convert_contact_to_customer', 'gambot_convert_lead_to_customer']) {
+    assert.equal(inferAnnotations(n).readOnlyHint, false, n);
+    assert.equal(inferAnnotations(n).destructiveHint, false, n);
+  }
+});
+
+test('customers: duplicate error recovers via gambot_get_customer (a real tool) and forwards the existing customer', () => {
+  const err = new GambotApiError(409, 'exists', 'duplicate_customer', 'DUPLICATE_CUSTOMER',
+    { customerId: 'c1', duplicateField: 'taxId', customer: { id: 'c1', name: 'Acme' } });
+  const out = buildAgentError(err);
+  assert.equal(out.status, 'action_required');
+  assert.equal(out.required_tool, 'gambot_get_customer');
+  assert.ok(TOOLS.some((t) => t.name === out.required_tool));
+  assert.equal(out.can_recover, true);
+  assert.equal(out.data.customerId, 'c1');
+  assert.match(String(out.recommended_action), /allowDuplicate/);
+});
+
+test('customers: list / get / overview / contacts hit the right GET routes', async () => {
+  const { c, calls } = recordingClient();
+  await tool('gambot_list_customers').run(c, { search: 'acme', status: 'active', type: 'company', limit: 10, offset: 20 });
+  await tool('gambot_get_customer').run(c, { customerId: 'c 1' });
+  await tool('gambot_get_customer_overview').run(c, { customerId: 'c1' });
+  await tool('gambot_list_customer_contacts').run(c, { customerId: 'c1' });
+  assert.deepEqual(calls[0], { method: 'GET', path: '/customers', query: { search: 'acme', status: 'active', type: 'company', limit: 10, offset: 20 } });
+  assert.deepEqual(calls.slice(1).map((x) => [x.method, x.path]), [
+    ['GET', '/customers/c%201'], ['GET', '/customers/c1/overview'], ['GET', '/customers/c1/contacts'],
+  ]);
+});
+
+test('customers: create posts the fields as-is, update PATCHes without customerId in the body, delete uses DELETE', async () => {
+  const { c, calls } = recordingClient();
+  await tool('gambot_create_customer').run(c, { name: 'Acme', taxId: '514000000', allowDuplicate: true });
+  await tool('gambot_update_customer').run(c, { customerId: 'c1', status: 'inactive', allowDuplicate: false });
+  await tool('gambot_delete_customer').run(c, { customerId: 'c1' });
+  assert.deepEqual(calls[0], { method: 'POST', path: '/customers', body: { name: 'Acme', taxId: '514000000', allowDuplicate: true } });
+  assert.deepEqual(calls[1], { method: 'PATCH', path: '/customers/c1', body: { status: 'inactive', allowDuplicate: false } });
+  assert.deepEqual(calls[2], { method: 'DELETE', path: '/customers/c1' });
+});
+
+test('customers: link / unlink / convert-contact / convert-lead hit the right routes', async () => {
+  const { c, calls } = recordingClient();
+  await tool('gambot_link_customer_contact').run(c, { customerId: 'c1', phone: '972501234567', makePrimary: true });
+  await tool('gambot_unlink_customer_contact').run(c, { customerId: 'c1', phone: '+972501234567' });
+  await tool('gambot_convert_contact_to_customer').run(c, { phone: '972501234567', type: 'private', customerPhone: '035551234' });
+  await tool('gambot_convert_lead_to_customer').run(c, { leadId: 'L1', name: 'Acme' });
+  assert.deepEqual(calls[0], { method: 'POST', path: '/customers/c1/contacts', body: { phone: '972501234567', makePrimary: true, phoneCountry: undefined } });
+  assert.deepEqual(calls[1], { method: 'DELETE', path: '/customers/c1/contacts/972501234567' });
+  assert.deepEqual(calls[2], { method: 'POST', path: '/customers/convert-contact', body: { phone: '972501234567', type: 'private', customerPhone: '035551234' } });
+  assert.deepEqual(calls[3], { method: 'POST', path: '/customers/convert-lead', body: { leadId: 'L1', name: 'Acme' } });
+});
+
+test('customers: the server instructions teach the customer flow', () => {
+  const src = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+  assert.match(src, /CUSTOMERS \(/);
+  assert.match(src, /DUPLICATE_CUSTOMER/);
+});
+
+
+// ---- AI agent lifecycle: take a chat back / hand it to nobody, and the knowledge the agent must carry ----
+test('assign owner: gambot_ai goes to POST /contacts/{phone}/owner', async () => {
+  const { c, calls } = recordingClient();
+  await tool('gambot_assign_contact_owner').run(c, { phone: '972501234567', owner: 'gambot_ai' });
+  assert.deepEqual(calls[0], { method: 'POST', path: '/contacts/972501234567/owner', body: { owner: 'gambot_ai' } });
+});
+
+test('assign owner: an older server (bare 404, no API error slug) falls back to PATCH ownerId; "unassigned" has no fallback', async () => {
+  const calls = [];
+  const c = new GambotClient({ token: 'gmbt_x' });
+  c.post = async () => { throw new GambotApiError(404, 'No HTTP resource was found'); };
+  c.patch = async (path, body) => (calls.push({ method: 'PATCH', path, body }), { success: true });
+  await tool('gambot_assign_contact_owner').run(c, { phone: '972501234567', owner: 'gambot_ai' });
+  assert.deepEqual(calls[0], { method: 'PATCH', path: '/contacts/972501234567', body: { ownerId: '4Y1MxCp8x1UkYc1y1dkRkKzQiflK', ownerName: 'Gambot AI' } });
+  await assert.rejects(() => tool('gambot_assign_contact_owner').run(c, { phone: '972501234567', owner: 'unassigned' }), /No HTTP resource/);
+  assert.equal(calls.length, 1);
+});
+
+test('assign owner: a real "contact not found" from the API is passed on, never retried through PATCH', async () => {
+  const calls = [];
+  const c = new GambotClient({ token: 'gmbt_x' });
+  c.post = async () => { throw new GambotApiError(404, 'Contact not found', 'not_found', 'NOT_FOUND'); };
+  c.patch = async (path, body) => (calls.push({ path, body }), { success: true });
+  await assert.rejects(() => tool('gambot_assign_contact_owner').run(c, { phone: '972501234567', owner: 'gambot_ai' }), /Contact not found/);
+  assert.equal(calls.length, 0);
+});
+
+test('AI agent knowledge: instructions + docs carry on/off, human takeover, hand-off, take-back, personal tag, nudges', () => {
+  const server = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+  for (const needle of [
+    'HOW THE AI AGENT STARTS, STOPS AND COMES BACK',
+    'ביטול בוט AI בהתערבות אנושית',
+    'gambot_assign_contact_owner',
+    'אישי - לא עסקי',
+    'ignorePersonalChats',
+    'stopOnBot',
+    'WHAT GAMBOT SENDS BY ITSELF AFTER SIGNUP',
+  ]) assert.ok(server.includes(needle), `server instructions must mention: ${needle}`);
+  const doc = readFileSync(new URL('../skills/gambot-whatsapp/references/ai-agent.md', import.meta.url), 'utf8');
+  for (const needle of ['gambot_set_bot_status', 'unassigned', 'completion', 'Personal - Not Business']) assert.ok(doc.includes(needle), `ai-agent.md must mention: ${needle}`);
+  assert.ok(tool('gambot_update_contact_tags').description.includes('אישי - לא עסקי'));
+  assert.ok(tool('gambot_set_bot_status').description.includes('GAMBOT AI AGENT'));
+});
+
+test('AI agent defaults + every tab are documented: website, test exemption, hand-off defaults, automatic actions, catalog, calendar, apis, scan sources, system data, questionnaire, media, follow-up', () => {
+  const server = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+  for (const needle of [
+    'WHAT A NEW ACCOUNT\'S AGENT ALREADY HAS',
+    'personalChatsTestNumbers', 'round_robin', 'triggeredActions', 'answerPricingQuestions', 'enableSchedulingFeatures', 'gambot_list_connections',
+    'aiHttpTools', 'scrapeSources', 'dbAccessTables', 'questionnaireQuestions', 'enableMediaProcessing', 'מעקב אחרי לקוחות', 'whatsAppReminderMaxPerSession',
+  ]) assert.ok(server.includes(needle), `server instructions must mention: ${needle}`);
+  const doc = readFileSync(new URL('../skills/gambot-whatsapp/references/ai-agent.md', import.meta.url), 'utf8');
+  for (const needle of [
+    'The website given when the account is created', 'personalChatsTestNumbers', 'transferOwnership', 'triggeredActions', 'answerPricingQuestions',
+    'Connect the agent to the calendar', 'gambot_list_connections', 'aiHttpTools', 'scrapeSources', 'dbAccessTables', 'questionnaireQuestions',
+    'mediaTypeHandling', 'enableProActive', 'whatsAppReminderMaxPerSession', 'מעקב אחרי לקוחות',
+  ]) assert.ok(doc.includes(needle), `ai-agent.md must mention: ${needle}`);
+  const update = tool('gambot_update_ai_action').description;
+  for (const needle of ['triggeredActions', 'aiHttpTools', 'scrapeSources', 'dbAccessTables', 'enableMediaProcessing', 'proActiveSteps', 'connectionId']) assert.ok(update.includes(needle), `gambot_update_ai_action must mention: ${needle}`);
+  // creating an account: the website is the thing everything is built from
+  const tools = readFileSync(new URL('../src/tools.ts', import.meta.url), 'utf8');
+  assert.ok(tools.includes("NEVER a page of the platform / agent product you yourself run on"), 'companyUrl hint must forbid platform pages');
+  assert.ok(server.includes('NEVER a page of the platform / agent product you yourself run on'), 'server instructions must forbid platform pages as the website');
+  const onboarding = readFileSync(new URL('../skills/gambot-whatsapp/references/onboarding.md', import.meta.url), 'utf8');
+  assert.ok(onboarding.includes('muse.ai') && onboarding.includes('reply with his website address'));
+});
+
+test('never switch a bot off on its own: refused without confirmedByUser, on / confirmed calls go through, docs say so', async () => {
+  const posts = [];
+  const c = { post: async (path, body) => { posts.push([path, body]); return { success: true }; } };
+  const t = tool('gambot_set_bot_status');
+  await assert.rejects(() => Promise.resolve().then(() => t.run(c, { botId: 'AI1', status: 'inactive', includePackage: false })), /Refused/);
+  await assert.rejects(() => Promise.resolve().then(() => t.run(c, { botId: 'AI1', status: 'inactive', confirmedByUser: false })), /Refused/);
+  assert.equal(posts.length, 0, 'a refused call must not reach the server');
+  await t.run(c, { botId: 'AI1', status: 'active', includePackage: false });
+  await t.run(c, { botId: 'AI1', status: 'inactive', confirmedByUser: true });
+  assert.deepEqual(posts.map((p) => p[1].status), ['active', 'inactive']);
+  assert.equal('confirmedByUser' in posts[1][1], false, 'the flag is a client-side guard, not sent to the API');
+  assert.ok(t.inputSchema.confirmedByUser, 'confirmedByUser must be in the tool schema');
+  const server = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+  assert.ok(server.includes('NEVER SWITCH A BOT OFF ON YOUR OWN'));
+  assert.ok(!/switch the other OFF: gambot_set_bot_status/.test(server), 'instructions must not tell agents to switch the other bot off themselves');
+  assert.ok(t.description.includes('NEVER SWITCH A BOT OFF'));
+  assert.ok(tool('gambot_update_ai_action').description.includes('EDITING NEVER NEEDS THE BOT SWITCHED OFF'));
+  assert.ok(tool('gambot_update_bot').description.includes('STATUS IS PART OF THE REPLACED OBJECT'));
+  const doc = readFileSync(new URL('../skills/gambot-whatsapp/references/ai-agent.md', import.meta.url), 'utf8');
+  assert.ok(doc.includes('Never switch the agent') && doc.includes('confirmedByUser'));
+});
+
+test('double replies: agents can tell Gambot-built bots apart and are told to switch one off', () => {
+  const server = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+  for (const needle of ['NEVER LET TWO BOTS ANSWER THE SAME CUSTOMER', 'builtBy', 'AI_OVERLAP', 'gambot_default', 'status="inactive"']) {
+    assert.ok(server.includes(needle), `server instructions must mention: ${needle}`);
+  }
+  for (const name of ['gambot_list_bots', 'gambot_set_bot_status', 'gambot_create_keyword_autoreply', 'gambot_deploy_bot_package']) {
+    const d = tool(name).description;
+    assert.ok(d.includes('builtBy') || d.includes('AI_OVERLAP'), `${name} description must explain builtBy / AI_OVERLAP`);
+  }
+  const doc = readFileSync(new URL('../skills/gambot-whatsapp/references/ai-agent.md', import.meta.url), 'utf8');
+  for (const needle of ['builtBy', 'AI_OVERLAP', 'gambot_website_menu']) assert.ok(doc.includes(needle), `ai-agent.md must mention: ${needle}`);
+});
+
+test('tools.ts has no double-encoded (mojibake) text', () => {
+  const src = readFileSync(new URL('../src/tools.ts', import.meta.url), 'utf8');
+  assert.equal((src.match(/[\u00C3\u00D7\u00E2][\u0080-\u00BF\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u02C6\u02DC\u2013-\u203A\u20AC\u2122]/g) || []).length, 0);
+});

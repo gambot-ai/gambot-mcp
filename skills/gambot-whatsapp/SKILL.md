@@ -79,6 +79,7 @@ Tell the user which of these are done and which remain.
 
 - Authentication details, OAuth vs token: [references/authentication.md](references/authentication.md)
 - Account creation and Meta onboarding states: [references/onboarding.md](references/onboarding.md)
+- The AI agent: on/off, who it answers, human takeover, hand-off (default recipients and when), taking a chat back, family & friends and the test exemption, plus every tab of the agent with its defaults - automatic actions, catalog answers, calendar connection, external systems, scan sources, system data, questionnaire, images & voice (on by default), automatic follow-up ("מעקב אחרי לקוחות"): [references/ai-agent.md](references/ai-agent.md)
 - MCP setup per client and tool map: [references/mcp.md](references/mcp.md)
 - REST endpoints and shapes: [references/rest-api.md](references/rest-api.md)
 - Sending text/template/media, delivery status: [references/messages.md](references/messages.md)

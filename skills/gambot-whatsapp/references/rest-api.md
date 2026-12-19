@@ -45,7 +45,7 @@ Error (branch on `code`, not on prose):
 | `DELETE /webhooks/forward` | `webhooks:write` | Disable forwarding |
 | `POST /webhooks/test` | `webhooks:write` | Send a test event to the registered (or given) URL |
 
-The API also covers contacts, leads, cases, tasks, notes, campaigns, bots and analytics; see the full reference.
+The API also covers contacts, leads, customers, cases, tasks, notes, campaigns, bots and analytics; see the full reference.
 
 Public (no auth) onboarding endpoints: `POST /onboarding/create-trial-self-serve`, `GET /onboarding/status`, `GET /waba/connect-link`. See [onboarding.md](onboarding.md).
 

@@ -18,7 +18,11 @@ Step 2 cannot be done by an agent. Meta requires the business owner to authorize
 
 ## Step 1 — create the account (no API key needed)
 
-Ask the user for: company name, company/tax id, country (ISO-3166 alpha-2), timezone (IANA, if known), and a contact (full name, email, phone). Then choose the WhatsApp number path *with the user* (never guess):
+Ask the user for: company name, company/tax id, country (ISO-3166 alpha-2), timezone (IANA, if known), **the business website** (`companyInfo.companyUrl`), and a contact (full name, email, phone).
+
+**Website — ask for it before creating.** After signup Gambot scans it and builds the account by itself: the AI bot (GAMBOT AI AGENT) with its knowledge and Q&A, the product catalog (online shops), a menu bot and suggested templates. No website? Offer any public page that describes the business (landing page, Linktree, Google Sites/Wix, Google Business profile; Facebook/Instagram pages usually can't be scanned). It must be the **customer's** business page — never a page of the platform / agent product you run on (e.g. a muse.ai page) and never a social profile or video page: those are not scanned and the response carries `websiteWarning`. The AI bot is switched on automatically only when the scan is the business's own site with enough content, otherwise it is built OFF. If the customer skips, **omit `companyUrl`** (never invent or guess one) and create the account anyway — it then has **no AI bot, bots or catalog**, because there is no information about the business; tell the customer that.
+
+Then choose the WhatsApp number path *with the user* (never guess):
 
 - Gambot provides **no free / test / sandbox numbers** — never offer one. The options are: coexistence (existing WhatsApp Business number), the customer's own number, or a **prepaid** number bought through the paid account (no trial for the number or the subscription).
 - **Coexistence** (`useCoexisting`): keep using the existing WhatsApp Business app number alongside the API (`simInfo.simNumberEntered`).
@@ -39,13 +43,41 @@ REST equivalents (public, no auth): `POST /onboarding/create-trial-self-serve` (
 
 ## Status values
 
-`GET /onboarding/status?organization=<name>` returns `accountCreated`, `cardOnFile`, `wabaConnected`, `status`, `nextStep`, and URLs.
+`GET /onboarding/status?organization=<name>` returns `accountCreated`, `cardOnFile`, `wabaConnected`, `status`, `nextStep`, `aiBot`, and URLs.
+
+**`aiBot`** is the AI bot Gambot built from the website given at signup: `{ state, hasWebsite, note, heldReason? }`. Always report it to the customer, with the `note` (if `aiBot` is missing from the response, say nothing about the bot being on or off):
+
+| `aiBot.state` | Meaning | Tell the customer |
+|---|---|---|
+| `on` | Built and switched on (the scan was the business's own site with enough content) | It is answering |
+| `off` | Built but kept OFF (site not provably the business's own, or too little content) | It is NOT answering until the owner reviews and switches it on in the app |
+| `building` | The background scan is still running | Poll again in a few minutes |
+| `not_built` | No website was given | There is no AI bot, bots or catalog; they need a website |
 
 | `status` | Meaning | Next |
 |---|---|---|
 | `not_found` | No such organization | Create it. Do not guess names. |
 | `account_created` | Account exists, WhatsApp not connected | Human opens `wabaConnectUrl` |
 | `connected` | WhatsApp connected | Human provides the API token; then verify |
+
+## What Gambot sends by itself after signup
+
+Tell the customer to expect these. They are WhatsApp messages from Gambot's own number to the contact person's phone (Hebrew for a 972 number, English for any other number); two messages never arrive back to back.
+
+| When | What | Stops when |
+|---|---|---|
+| WhatsApp **not connected** yet: ~1 hour after signup, next day 18:30, day 3 at 10:00, day 7 at 10:00 (the last) | Onboarding reminders to finish the WhatsApp connection | The account connects |
+| Trial account, ~30 min after it connects | Welcome menu (quick replies) | - |
+| Trial account, ~15 min after it connects | Mobile-app message (Google Play / App Store buttons) | - |
+| Only when Gambot switched the AI bot on **by itself**, right when the account connects to Meta (within about a minute; quiet hours or a live chat can delay it a few hours) | "Your AI bot is on" with three buttons: **edit the bot**, **edit its information**, **turn it off** | The bot is off already, or the owner opted out |
+| Instead of "your AI bot is on": the AI bot is **not** going to be on (held back by the auto-on check, or never built) | An account-status message saying what is missing (no bot yet / the bot is off and needs its details) with a button to the Botomations screen | An owner who switched the agent off himself is never nagged |
+| Same slot, when the bot is missing because there is **no usable website** (none given, unreadable, a directory / social / platform page, or another business's site) | A message asking the owner to **reply with his website address**. The contact is handed to Gambot AI, so Gambot's WhatsApp customer assistant takes the reply and - after the owner's explicit yes - rebuilds the AI bot from that site (a new agent; the old one is archived). Falls back to the account-status message above while its template is not approved | The owner answers, or the account already runs a bot |
+
+So a missing or wrong website is recoverable, but it costs the customer a round trip: ask for the right site **before** creating the account. There is no MCP tool that re-scans a website into an existing agent.
+
+There is **no** "3 days later" reminder at the moment (it is switched off while Gambot decides what to say and to whom) - do not promise one.
+
+The AI bot's on/off state is `aiBot.state` in `gambot_get_onboarding_status`. The owner can switch it off from the "turn it off" button, from the app (Botomations → GAMBOT AI AGENT status switch) or with the full MCP: see [ai-agent.md](ai-agent.md).
 
 ## Existing customers
 

@@ -78,7 +78,7 @@ Client UIs change; if a path above has moved, check that client's current MCP do
 | Many recipients | `gambot_send_campaign` (confirm with the user first) |
 | Account creation | `gambot_check_organization`, `gambot_create_trial_account`, `gambot_get_onboarding_status` |
 
-The server has 130+ tools covering contacts, leads, cases, tasks, campaigns, bots and analytics. Tool annotations mark read-only, destructive and external-communication tools so clients can gate them.
+The server has 130+ tools covering contacts, leads, customers, cases, tasks, campaigns, bots and analytics. Tool annotations mark read-only, destructive and external-communication tools so clients can gate them.
 
 ## Errors from tools
 
