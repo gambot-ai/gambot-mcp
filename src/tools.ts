@@ -13,6 +13,16 @@ export interface GambotTool {
 // Common field helpers
 const phone = z.string().describe("Phone number, ideally E.164 international format (country code, digits only, no leading 0), e.g. 972501234567 or 12025551234. A local/national number (e.g. leading 0) is accepted when a country is provided — or when the organization has a saved country from onboarding; otherwise it's rejected as ambiguous.");
 
+// Which of the ORGANIZATION's WhatsApp lines to use. A phone the business knows — never a WABA id.
+const senderNumber = z
+  .string()
+  .optional()
+  .describe(
+    "Which WhatsApp number of THIS organization to use: the phone the business knows (972501234567, or 0501234567 when a country is known) or the phoneNumberId from gambot_list_numbers. " +
+      "Required when gambot_list_numbers returns needsSenderChoice=true (more than one number) — the call is rejected until you pass it. " +
+      "With one number, omit it and the primary number is used. For gambot_create_template / gambot_upload_template_media it is required only when chooseNumberForTemplates=true (the numbers are on different WhatsApp accounts; a template is shared by every number on the same account). Never a WABA id."
+  );
+
 // What an agent that CREATES an account must know about the website (see FirestoreService.QueueGambotAiWebsiteBuild: no companyUrl = nothing is built).
 // What an agent that creates a TRIAL account must tell the customer about the limits. The numbers are NOT written here: they come live from Gambot
 // (GET /api/v1/trial-limits = gambot_get_trial_limits, and the trialLimits object of the create response) - one source: Gambot-BE Class/TrialLimits.cs.
@@ -104,8 +114,9 @@ export const TOOLS: GambotTool[] = [
       to: phone,
       text: z.string().describe("Message body"),
       country: z.string().optional().describe("ISO-3166 alpha-2 (e.g. 'US','IL') to internationalize a local/national number in `to`. Optional if the organization has a saved country (set at onboarding)."),
+      from: senderNumber,
     },
-    run: (c, a) => c.post("/messages/send-text", { to: a.to, text: a.text, country: a.country }),
+    run: (c, a) => c.post("/messages/send-text", { to: a.to, text: a.text, country: a.country, from: a.from }),
   },
   {
     name: "gambot_send_template",
@@ -124,6 +135,7 @@ export const TOOLS: GambotTool[] = [
       headerMediaUrl: z.string().url().optional().describe("For a template whose header is a DOCUMENT / IMAGE / VIDEO: a public https link to THIS recipient's file (e.g. their invoice PDF). The header type comes from the template. Without it the template's sample file is sent to everyone."),
       headerFilename: z.string().optional().describe("File name the customer sees on a DOCUMENT header, e.g. 'invoice-1234.pdf' (default: the end of the link when it looks like a file name)."),
       country: z.string().optional().describe("ISO-3166 alpha-2 (e.g. 'US','IL') to internationalize a local/national number in `to`. Optional if the organization has a saved country (set at onboarding)."),
+      from: senderNumber,
     },
     run: (c, a) =>
       c.post("/messages/send-template", {
@@ -134,6 +146,7 @@ export const TOOLS: GambotTool[] = [
         headerMediaUrl: a.headerMediaUrl,
         headerFilename: a.headerFilename,
         country: a.country,
+        from: a.from,
       }),
   },
 
@@ -412,10 +425,12 @@ export const TOOLS: GambotTool[] = [
     name: "gambot_list_numbers",
     title: "List WhatsApp sender numbers",
     description:
-      "List the organization's connected WhatsApp SENDER numbers. Use this in a multi-number org to discover which line " +
-      "you can send FROM: pass the returned `phoneNumberId` (or `displayNumber`) as `from` on gambot_send_text / " +
-      "gambot_send_template, or as `fromNumberId` on the campaign tools. When omitted, the org's PRIMARY number is used. " +
-      "Returns { count, items:[ { phoneNumberId, displayNumber, label, isPrimary, status, defaultTemplateId } ] }.",
+      "List the organization's connected WhatsApp SENDER numbers. Call this before sending, creating a template, building a bot, " +
+      "or registering a webhook whenever the organization might have more than one line. " +
+      "needsSenderChoice=true means every send, campaign and bot that messages WhatsApp must pass `from` (the displayNumber, e.g. 97250…, or the phoneNumberId). " +
+      "chooseNumberForTemplates=true means gambot_create_template and gambot_upload_template_media must pass `from` too, because the numbers are on different WhatsApp accounts; when it is false a template is shared by all of the numbers. " +
+      "With one number both flags are false and omitting `from` uses the primary number. " +
+      "Returns { count, needsSenderChoice, chooseNumberForTemplates, items:[ { phoneNumberId, displayNumber, label, isPrimary, status, defaultTemplateId } ] }.",
     inputSchema: {},
     run: (c) => c.get("/numbers"),
   },
@@ -564,6 +579,7 @@ export const TOOLS: GambotTool[] = [
         .optional()
         .describe("Format for headerMediaUrl (default IMAGE)."),
       gmbtMediaId: z.string().optional().describe("Optional Gambot media id (for preview)."),
+      from: senderNumber,
     },
     run: (c, a) =>
       c.post("/templates", {
@@ -574,6 +590,7 @@ export const TOOLS: GambotTool[] = [
         ...(a.headerMediaUrl ? { headerMediaUrl: a.headerMediaUrl } : {}),
         ...(a.headerFormat ? { headerFormat: a.headerFormat } : {}),
         ...(a.gmbtMediaId ? { gmbtMediaId: a.gmbtMediaId } : {}),
+        ...(a.from ? { from: a.from } : {}),
       }),
   },
   {
@@ -585,8 +602,9 @@ export const TOOLS: GambotTool[] = [
     inputSchema: {
       url: z.string().describe("Public URL of the media to upload."),
       type: z.string().optional().describe("Optional MIME type, e.g. image/png, video/mp4, application/pdf."),
+      from: senderNumber,
     },
-    run: (c, a) => c.post("/templates/media", { url: a.url, ...(a.type ? { type: a.type } : {}) }),
+    run: (c, a) => c.post("/templates/media", { url: a.url, ...(a.type ? { type: a.type } : {}), ...(a.from ? { from: a.from } : {}) }),
   },
 
   // ── Contacts ───────────────────────────────────────────────────────────────
@@ -2205,7 +2223,7 @@ export const TOOLS: GambotTool[] = [
       sequential: z.boolean().optional().describe("Require signers to sign in order."),
       send: z.boolean().optional().describe("Default true. false = create only and return the links."),
       message: z.string().optional().describe("Custom message text; the link is appended."),
-      from: z.string().optional().describe("Sender number (phoneNumberId or display number) in a multi-number org."),
+      from: senderNumber,
       country: z.string().optional(),
     },
     run: (c, a) => c.post("/signatures", a),
@@ -2221,7 +2239,7 @@ export const TOOLS: GambotTool[] = [
       signerRole: z.string().optional(),
       phone: z.string().optional(),
       message: z.string().optional(),
-      from: z.string().optional(),
+      from: senderNumber,
       country: z.string().optional(),
     },
     run: (c, a) => {
@@ -2245,7 +2263,7 @@ export const TOOLS: GambotTool[] = [
       language: z.string().optional(),
       expiresInDays: z.number().int().optional(),
       message: z.string().optional(),
-      from: z.string().optional(),
+      from: senderNumber,
       country: z.string().optional(),
     },
     run: (c, a) => {
@@ -2263,7 +2281,7 @@ export const TOOLS: GambotTool[] = [
       formId: z.string(),
       to: phone,
       message: z.string().optional(),
-      from: z.string().optional(),
+      from: senderNumber,
       country: z.string().optional(),
     },
     run: (c, a) => {
@@ -2456,7 +2474,8 @@ export const TOOLS: GambotTool[] = [
       ContactFilters: z.record(z.any()).optional().describe("{ filters:[...], logic:'AND'|'OR' } CRM segment."),
       ContactsQuery: z.array(z.any()).optional().describe("Legacy keys/tags filter."),
       templateVariableQuery: z.array(z.any()).optional().describe("Maps template variables to columns/fields."),
-      fromNumberId: z.string().optional().describe("Sender Meta phone_number_id (multi-number orgs)."),
+      from: senderNumber,
+      fromNumberId: senderNumber,
     },
     run: (c, a) => c.post("/campaigns", a),
   },
@@ -2585,7 +2604,8 @@ export const TOOLS: GambotTool[] = [
         .string()
         .optional()
         .describe("ISO-3166 alpha-2 (e.g. 'US','IL') to internationalize local/national recipient numbers. Optional if the organization has a saved country (set at onboarding); otherwise numbers must be full E.164 or the send is rejected."),
-      fromNumberId: z.string().optional(),
+      from: senderNumber,
+      fromNumberId: senderNumber,
     },
     run: (c, a) => c.post("/campaigns/send", a),
   },
@@ -2601,7 +2621,8 @@ export const TOOLS: GambotTool[] = [
       message: z.string().optional(),
       variables: z.record(z.string()).optional().describe("Template variables, e.g. { var1: 'Dana' }."),
       country: z.string().optional().describe("ISO-3166 alpha-2 (e.g. 'US','IL') to internationalize a local/national number in `to`. Optional if the organization has a saved country (set at onboarding)."),
-      fromNumberId: z.string().optional(),
+      from: senderNumber,
+      fromNumberId: senderNumber,
     },
     run: (c, a) => c.post("/campaigns/test", a),
   },
@@ -2653,7 +2674,8 @@ export const TOOLS: GambotTool[] = [
         .string()
         .optional()
         .describe("ISO-3166 alpha-2 (e.g. 'US','IL') to internationalize local/national phone numbers in the sheet. Optional if the organization has a saved country (set at onboarding); otherwise numbers must be full E.164 or the send is rejected."),
-      fromNumberId: z.string().optional().describe("Sender Meta phone_number_id (multi-number orgs)."),
+      from: senderNumber,
+      fromNumberId: senderNumber,
     },
     run: async (c, a) => {
       const normIdx = (k: string): number => {
@@ -2716,7 +2738,7 @@ export const TOOLS: GambotTool[] = [
       if (a.intervalNumber != null) campaign.intervalNumber = a.intervalNumber;
       if (a.endCondition) campaign.endCondition = a.endCondition;
       if (a.defaultCountry) campaign.defaultCountry = a.defaultCountry;
-      if (a.fromNumberId) campaign.fromNumberId = a.fromNumberId;
+      if (a.fromNumberId || a.from) campaign.fromNumberId = a.fromNumberId || a.from;
 
       const created: any = await c.post("/campaigns", campaign);
 
@@ -2847,6 +2869,7 @@ export const TOOLS: GambotTool[] = [
         .optional()
         .describe("Follow-up reminders on the primary flow if the contact doesn't respond."),
       status: z.enum(["active", "inactive"]).optional().describe("Default active."),
+      from: senderNumber,
     },
     run: (c, a) => c.post("/bots/keyword-reply", a),
   },
@@ -2873,6 +2896,7 @@ export const TOOLS: GambotTool[] = [
         )
         .describe("One entry per button to handle."),
       status: z.enum(["active", "inactive"]).optional(),
+      from: senderNumber,
     },
     run: (c, a) => c.post("/bots/template-button-reply", a),
   },
@@ -2913,6 +2937,7 @@ export const TOOLS: GambotTool[] = [
         .optional()
         .describe("Follow-up reminders on the primary/main flow if the contact doesn't respond."),
       status: z.enum(["active", "inactive"]).optional(),
+      from: senderNumber,
     },
     run: (c, a) => c.post("/bots/menu", a),
   },
@@ -2986,6 +3011,7 @@ export const TOOLS: GambotTool[] = [
         .boolean()
         .optional()
         .describe("Also deploy a human-intervention cancel that stops the bot when a human agent replies. Default true."),
+      from: senderNumber,
     },
     run: (c, a) => c.post("/bots/deploy-package", a),
   },
@@ -3037,8 +3063,9 @@ export const TOOLS: GambotTool[] = [
     inputSchema: {
       botId: z.string().describe("Id of the bot to update (from gambot_list_bots)."),
       bot: z.record(z.any()).describe("The full botomation object (as returned by gambot_get_bot) with your changes."),
+      from: senderNumber,
     },
-    run: (c, a) => c.patch(`/bots/${encodeURIComponent(a.botId)}`, { bot: a.bot }),
+    run: (c, a) => c.patch(`/bots/${encodeURIComponent(a.botId)}`, { bot: a.bot, ...(a.from ? { from: a.from } : {}) }),
   },
 
   // -- Gambot AI ACTION settings (every tab / every value of the AI step inside a bot) --------------------
@@ -3164,6 +3191,7 @@ export const TOOLS: GambotTool[] = [
         .describe("Bot-level follow-up reminders / closing on the primary flow, e.g. { reminderEnabled:true, reminders:[{afterMinutes,message,action}] }."),
       isBot: z.boolean().optional(),
       status: z.enum(["active", "inactive"]).optional(),
+      from: senderNumber,
     },
     run: (c, a) => c.post("/bots", a),
   },
@@ -3776,6 +3804,7 @@ export const TOOLS: GambotTool[] = [
       "answer with gambot_send_social_message using message.chatKey (inside Meta's 24 h window). Do NOT read these events as WhatsApp ones (no meta_obj.entry[].changes). Comments are not forwarded. Provide the destination `url` (https recommended); optionally an `authHeader` " +
       "we send verbatim as the Authorization header on every call, and `events` toggles to choose which event types to receive (all on by default). " +
       "This is the programmatic equivalent of Settings → Event Forwarding, so it also shows up in the console. " +
+      "With one WhatsApp number, omit `from` — this URL is the organization default. With more than one number, pass `from` (the phone, e.g. 97250…) to give THAT number its own URL and event switches; call it once per number. Numbers without their own URL keep this organization default. Business events are not per number: they stay on the organization webhook (register once without `from`, or pass `subscribe` together with `from`). " +
       "BUSINESS EVENTS (opt-in, off by default): pass `subscribe` (e.g. ['signature.signed','form.submitted','payment.succeeded','invoice.issued','document.submitted']) to ALSO receive those events at the same URL. " +
       "They arrive as { type, event, eventId, organization, receivedAt, data:{...} } (no meta_obj); use X-Gambot-Message-Id / eventId to de-duplicate. Omit `subscribe` to keep the current subscription. " +
       "After registering, verify it with gambot_test_webhook (pass event to preview a business event's payload). To stop delivery use gambot_delete_webhook.",
@@ -3795,14 +3824,15 @@ export const TOOLS: GambotTool[] = [
         })
         .optional()
         .describe("Which event types to forward. Omit to receive everything."),
+      from: senderNumber,
     },
-    run: (c, a) => c.post("/webhooks/forward", { url: a.url, authHeader: a.authHeader, events: a.events, subscribe: a.subscribe }),
+    run: (c, a) => c.post("/webhooks/forward", { url: a.url, authHeader: a.authHeader, events: a.events, subscribe: a.subscribe, ...(a.from ? { from: a.from } : {}) }),
   },
   {
     name: "gambot_get_webhook",
     title: "Get webhook registration",
     description:
-      "Return the organization's current event-forwarding webhook: whether it's enabled, the destination url, whether an auth header is set, and which event types are forwarded.",
+      "Return the organization's event-forwarding webhook: the default URL (every number that has no URL of its own, plus business events) and `numbers` — each WhatsApp line that posts to a different URL, with its own event switches.",
     inputSchema: {},
     run: (c) => c.get("/webhooks/forward"),
   },
@@ -3810,9 +3840,9 @@ export const TOOLS: GambotTool[] = [
     name: "gambot_delete_webhook",
     title: "Unregister webhook",
     description:
-      "Disable event forwarding (stop POSTing events to the registered URL). The URL/settings are kept on file, so re-enabling later is a single gambot_register_webhook call.",
-    inputSchema: {},
-    run: (c) => c.del("/webhooks/forward"),
+      "Disable event forwarding. With no `from`, the organization webhook stops (numbers that have their own URL keep it). With `from`, only that WhatsApp number's URL is removed and it goes back to the organization webhook.",
+    inputSchema: { from: senderNumber },
+    run: (c, a) => c.del("/webhooks/forward" + (a.from ? `?from=${encodeURIComponent(a.from)}` : "")),
   },
   {
     name: "gambot_test_webhook",
@@ -3831,8 +3861,9 @@ export const TOOLS: GambotTool[] = [
         .enum(["signature.signed", "document.submitted", "form.submitted", "payment.succeeded", "invoice.issued"])
         .optional()
         .describe("Send a sample of this BUSINESS event (its real payload shape, test:true) instead of the default incoming_message sample."),
+      from: senderNumber,
     },
-    run: (c, a) => c.post("/webhooks/test", { url: a.url, authHeader: a.authHeader, event: a.event, channel: a.channel }),
+    run: (c, a) => c.post("/webhooks/test", { url: a.url, authHeader: a.authHeader, event: a.event, channel: a.channel, ...(a.from ? { from: a.from } : {}) }),
   },
 
   // ── Connections (connected integrations) ────────────────────────────────────
@@ -4199,6 +4230,7 @@ export const TOOLS: GambotTool[] = [
       replyTemplateName: z.string().optional().describe("Approved WhatsApp template to send as the reply."),
       replyText: z.string().optional().describe("Free-text reply (used when no template is given)."),
       status: z.enum(["active", "inactive"]).optional().describe("Bot status (default active)."),
+      from: senderNumber,
     },
     run: (c, a) =>
       c.post("/bots/facebook-lead-reply", {
@@ -4210,6 +4242,7 @@ export const TOOLS: GambotTool[] = [
         replyText: a.replyText,
         status: a.status,
         allowDuplicate: a.allowDuplicate,
+        from: a.from,
       }),
   },
 

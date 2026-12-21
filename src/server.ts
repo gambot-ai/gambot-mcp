@@ -4,7 +4,7 @@ import { TOOLS, PUBLIC_ONBOARDING_TOOLS } from "./tools.js";
 import { recordToolCall } from "./metrics.js";
 
 /** Keep in sync with package.json (checked by test/recovery.test.js). */
-export const SERVER_VERSION = "1.19.0";
+export const SERVER_VERSION = "1.20.0";
 
 /**
  * Build an MCP server instance wired to a specific {@link GambotClient}.
@@ -77,7 +77,9 @@ TEMPLATE vs REGULAR for broadcasts:
   (You can also pass dryRun=true to preview the numbers first.)
 
 MULTI-NUMBER ORGS:
-- Use gambot_list_numbers to find sender numbers; pass \`fromNumberId\` on campaigns (or \`from\` on single sends). Omit = primary number.
+- Call gambot_list_numbers first. needsSenderChoice=true (more than one WhatsApp number) means every send, campaign, signature/document/form delivery and bot that messages WhatsApp must pass \`from\` — the phone the business knows (97250…) or the phoneNumberId. The call is rejected without it. One number: omit \`from\`, the primary number is used.
+- chooseNumberForTemplates=true means gambot_create_template and gambot_upload_template_media also need \`from\` (the numbers are on different WhatsApp accounts). When it is false the template is shared. Never ask the user for a WABA id.
+- A bot's \`from\` pins it to that number (it answers and sends only there). gambot_register_webhook with \`from\` gives that number its own URL and event switches; without \`from\` the URL is the organization default for every number that has none of its own. Business events (signature, form, payment, invoice) stay on the organization webhook.
 
 COMPLIANCE — marketing consent & spam ('הסכמה לדיוור'):
 - Each contact has a marketing-consent status: consent=true (opted-in), consent=false (opted-out/unsubscribed),

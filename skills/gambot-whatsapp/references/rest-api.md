@@ -43,7 +43,7 @@ Error (branch on `code`, not on prose):
 | `PUT /library/files/{id}` | `library:write` | Replace the content in place (same id + same permanent link) |
 | `DELETE /library/files/{id}` | `library:write` | Delete the record and the stored file |
 | `GET /library/folders` · `POST /library/folders` | `library:read` · `library:write` | List / create library folders |
-| `GET /numbers` | `conversations:read` | Connected sender numbers (`phoneNumberId`, `displayNumber`, `isPrimary`, `status`) |
+| `GET /numbers` | `conversations:read` | Connected sender numbers. `needsSenderChoice` is true when there are two or more; `chooseNumberForTemplates` is true only when those numbers sit on different WhatsApp accounts |
 | `GET /templates` | `templates:read` | List templates and their approval status |
 | `GET /templates/{templateId}` | `templates:read` | One template (status, components) |
 | `GET /templates/{templateId}/variables` | `templates:read` | Dynamic variables to fill |
@@ -60,7 +60,7 @@ Public (no auth) onboarding endpoints: `POST /onboarding/create-trial-self-serve
 ## Conventions
 
 - **Phone numbers**: international format, digits only (`972501234567`, `12025550123`). No `+`, no leading `0`. Invalid → `INVALID_PHONE_NUMBER`.
-- **`from`**: only for multi-number organizations. Use a `phoneNumberId` or display number from `GET /numbers`. Omit for the primary number.
+- **`from`**: the organization's WhatsApp phone (`972501234567` or a `phoneNumberId` from `GET /numbers`). Never a WABA id. With one number, omit it and the primary number is used. With two or more (`needsSenderChoice`), it is required on every send, campaign, signature, document, form and bot that messages WhatsApp; the call is rejected without it. Creating a template or uploading template media needs it only when `chooseNumberForTemplates` is true (several WhatsApp accounts). A template is shared by every number on the same account. On `POST /bots` and the bot builders, `from` pins the bot to that number. On `POST /webhooks/forward`, `from` gives that number its own URL; without it the URL is the organization default.
 - **Idempotency**: sends are not deduplicated for you. Do not blindly retry a send that may have succeeded; check `GET /messages/{id}/status` first if you got a timeout.
 - **Rate limits**: `429 RATE_LIMITED`. Back off with jitter; do not loop. Meta also enforces per-number messaging tiers (`MESSAGING_LIMIT_EXCEEDED`).
 

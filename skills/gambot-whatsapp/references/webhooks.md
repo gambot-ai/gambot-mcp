@@ -15,8 +15,9 @@ Meta sends events to Gambot; Gambot forwards them to **your** HTTPS endpoint. Yo
 - `url` must be reachable from the internet (HTTPS recommended). For local development use a tunnel (for example ngrok or cloudflared) or a throwaway URL from webhook.site.
 - `authHeader` is sent **verbatim** as the `Authorization` header on every delivery. Generate a random secret; store it as an env var; verify it on each request.
 - `events` is optional; all default to `true`.
+- `from` (optional) is one of the organization's WhatsApp phones (`97250…` or its `phoneNumberId`). With it, that number gets its own URL and event switches. Without it, this URL is the organization default, used by every number that has no URL of its own. Business events (signature, form, payment, invoice) always stay on the organization webhook. Call once per number when the numbers should post to different places. `GET /webhooks/forward` returns the default plus `numbers`. `DELETE /webhooks/forward?from=97250…` removes only that number's URL.
 
-Check: `GET /webhooks/forward`. Disable: `DELETE /webhooks/forward`. Test: `POST /webhooks/test` (optionally `{ "url": "…" }` to test before registering) returns `delivered`, `statusCode`, `durationMs`.
+Check: `GET /webhooks/forward`. Disable: `DELETE /webhooks/forward`. Test: `POST /webhooks/test` (optionally `{ "url": "…" }` to test before registering, or `{ "from": "97250…" }` to hit that number's URL) returns `delivered`, `statusCode`, `durationMs`.
 
 ## What you receive
 

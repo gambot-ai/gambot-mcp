@@ -22,6 +22,8 @@ WhatsApp lets a business send **free-form messages only within 24 hours after th
 
 `POST /templates` (MCP `gambot_create_template`). Meta reviews it; status goes `PENDING` → `APPROVED` or `REJECTED` (minutes to hours; sometimes longer).
 
+A template belongs to the WhatsApp account, not to a phone. Pass `from` (the phone, e.g. `97250…`) only when `GET /numbers` says `chooseNumberForTemplates` — the organization's numbers are on different accounts. When they share one account the template is available on all of them and `from` is omitted. The same rule applies to `POST /templates/media`.
+
 Naming (Meta requirement, and the convention used here):
 - English letters, digits and underscores only; lowercase; no spaces
 - Meaningful, plus a date or version suffix: `{purpose}_{context}_{MMYY}`

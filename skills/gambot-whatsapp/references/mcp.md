@@ -74,7 +74,7 @@ Client UIs change; if a path above has moved, check that client's current MCP do
 | Instagram / Messenger DMs (no phone: a `chatKey`) | `gambot_list_social_accounts` → `gambot_list_social_conversations` → `gambot_get_social_messages` → `gambot_send_social_message` (answers only, within 24h) |
 | Meta Ads spend, campaigns, cost per lead, ROAS (needs the Facebook Lead Ads connection with ads access; read-only) | `gambot_list_facebook_lead_connections` → `gambot_list_meta_ad_accounts` → `gambot_list_meta_campaigns` / `gambot_get_meta_ad_insights` (daily, ad level, Facebook vs Instagram) → `gambot_get_ads_roi` (CRM side: won + revenue + ROAS) |
 | Download an image / file / voice note from a message or webhook | `gambot_get_media_url` (`mediaId`, or `metaMediaId` + `from`) |
-| Sender numbers | `gambot_list_numbers` |
+| Which WhatsApp number to use | `gambot_list_numbers` first. `needsSenderChoice` → pass `from` (the phone, e.g. 97250…) on every send, campaign and bot. `chooseNumberForTemplates` → also on `gambot_create_template` and `gambot_upload_template_media`. One number: omit `from` |
 | Create a template | `gambot_create_template` |
 | Webhooks | `gambot_register_webhook`, `gambot_get_webhook`, `gambot_test_webhook` |
 | Many recipients | `gambot_send_campaign` (confirm with the user first) |
