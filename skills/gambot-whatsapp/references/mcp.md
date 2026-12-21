@@ -71,12 +71,14 @@ Client UIs change; if a path above has moved, check that client's current MCP do
 | Send template | `gambot_list_templates` → `gambot_get_template_variables` → `gambot_send_template` |
 | Did it arrive? | `gambot_get_message_status` |
 | Read a chat | `gambot_get_conversation_messages` |
+| Instagram / Messenger DMs (no phone: a `chatKey`) | `gambot_list_social_accounts` → `gambot_list_social_conversations` → `gambot_get_social_messages` → `gambot_send_social_message` (answers only, within 24h) |
+| Meta Ads spend, campaigns, cost per lead, ROAS (needs the Facebook Lead Ads connection with ads access; read-only) | `gambot_list_facebook_lead_connections` → `gambot_list_meta_ad_accounts` → `gambot_list_meta_campaigns` / `gambot_get_meta_ad_insights` (daily, ad level, Facebook vs Instagram) → `gambot_get_ads_roi` (CRM side: won + revenue + ROAS) |
 | Download an image / file / voice note from a message or webhook | `gambot_get_media_url` (`mediaId`, or `metaMediaId` + `from`) |
 | Sender numbers | `gambot_list_numbers` |
 | Create a template | `gambot_create_template` |
 | Webhooks | `gambot_register_webhook`, `gambot_get_webhook`, `gambot_test_webhook` |
 | Many recipients | `gambot_send_campaign` (confirm with the user first) |
-| Account creation | `gambot_check_organization`, `gambot_create_trial_account`, `gambot_get_onboarding_status` |
+| Account creation | `gambot_check_organization`, `gambot_create_trial_account`, `gambot_get_onboarding_status`, `gambot_get_trial_limits` (what the free trial includes - public), `gambot_get_payment_methods_guide` (the Gambot + Meta payment methods, where to add each, video - public) |
 
 The server has 130+ tools covering contacts, leads, customers, cases, tasks, campaigns, bots and analytics. Tool annotations mark read-only, destructive and external-communication tools so clients can gate them.
 

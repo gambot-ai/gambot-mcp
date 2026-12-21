@@ -45,6 +45,34 @@ For WhatsApp **Coexistence** numbers (a number that is also used in the WhatsApp
 
 Any other Meta event is forwarded too, with `type` = Meta's `field` name. All of the above follow the `events.other` switch (default `true`); with `other: false` you will not receive them.
 
+### Instagram and Messenger direct messages
+
+The same `incoming_message` event (same `incomingMessage` switch) also carries an incoming **Instagram / Messenger DM**. Check the top-level `channel` first: it is `"instagram"` or `"messenger"` on a DM and absent on WhatsApp events, and a DM has no `entry[].changes` in `meta_obj`.
+
+```json
+{
+  "type": "incoming_message",
+  "event": "incoming_message",
+  "channel": "instagram",
+  "organization": "your-org",
+  "receivedAt": "2026-12-21T09:15:00Z",
+  "message": {
+    "chatKey": "ms_ig_1234567890123456",
+    "senderId": "1234567890123456",
+    "name": "Dana",
+    "text": "Hi, is Tuesday free?",
+    "messageId": "mid.$cAAB…",
+    "messageType": "regular",
+    "attachments": [],
+    "pageId": "100000000000000"
+  },
+  "meta_obj": { "object": "instagram", "entry": [{ "id": "…", "time": 1766308500000, "messaging": [ { "sender": {}, "recipient": {}, "message": { "mid": "…", "text": "…" } } ] }] }
+}
+```
+- `message.chatKey` is the id for `gambot_send_social_message` / `POST /social/messages/send-text` (answer within 24h) and `GET /social/conversations/{chatKey}/messages`. `messageType` is `regular` or `buttonClick` (then `buttonId` / `buttonTitle`).
+- Not forwarded for DMs: delivery / read receipts and echoes of outgoing messages (read them from the messages endpoint). Comments are not available.
+- Test it: `POST /webhooks/test` with `{ "channel": "instagram" }` (or `"messenger"`; MCP `gambot_test_webhook` `channel`) sends a sample DM flagged `test: true`.
+
 Inside `meta_obj` is the standard Meta WhatsApp payload (`entry[].changes[].value`): inbound messages are in `value.messages[]` (with `from`, `id`, `type`, `text.body`), delivery updates in `value.statuses[]` (with `id`, `status`, `recipient_id`). Inspect a real event from `POST /webhooks/test` or your logs before relying on a field.
 
 ## Media (images, video, audio, documents, stickers)

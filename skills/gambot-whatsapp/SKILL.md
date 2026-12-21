@@ -5,7 +5,7 @@ license: MIT
 compatibility: Works with any MCP client (Claude Code, Claude Desktop, Cursor, Codex, Gemini CLI, VS Code/Copilot, Windsurf) or plain HTTPS. Needs Node 18+ for the local MCP server (npx) and network access to api.gambot.co.il.
 metadata:
   author: gambot
-  version: "1.8"
+  version: "1.10"
   homepage: https://gambot.co.il/whatsapp-mcp/
   source: https://github.com/gambot-ai/gambot-mcp
 ---
@@ -62,6 +62,8 @@ Working code for Node/TypeScript, Python, Next.js and Laravel/PHP: [references/e
 - **Do not invent** organization names, template ids, message ids or tokens. Use values returned by the API.
 - **Secrets.** Tokens belong in environment variables or a secret manager, never in source, logs, or chat.
 - **Retries.** On `RATE_LIMITED` back off; do not loop. On `CONVERSATION_WINDOW_CLOSED` do not retry the same text — send a template.
+- **Instagram / Messenger DMs are a different path.** They have no phone number, only a `chatKey`: use `gambot_list_social_conversations` / `gambot_get_social_messages` / `gambot_send_social_message` (never `gambot_send_text`). Answer-only, within 24h, no templates; `SOCIAL_WINDOW_CLOSED` → do not retry. Incoming DMs reach a webhook as `incoming_message` with `channel`. Comments are not supported. See [references/messages.md](references/messages.md).
+- **Meta Ads analytics are read-only and need a person's connection.** If the organization connected Facebook Lead Ads with ads access, `gambot_list_meta_campaigns` / `gambot_get_meta_ad_insights` show Meta paid-campaign spend, leads and cost per lead, and `gambot_get_ads_roi` adds the CRM side (won, revenue, ROAS). ROAS exists only where a row has spend; compare cost per lead with the win rate before recommending to scale or stop a campaign. `NO_FACEBOOK_CONNECTION` / `FACEBOOK_REAUTH_REQUIRED` → tell the user a person must (re)connect in the app; do not retry. See [references/mcp.md](references/mcp.md).
 
 ## Verify the integration
 

@@ -33,6 +33,8 @@ Categories (pick the honest one; Meta may re-categorize):
 - **AUTHENTICATION**: one-time codes
 - **MARKETING**: promotions and offers. Needs opt-in. Gambot auto-adds an opt-out line to marketing templates if you omit one.
 
+**Default: try UTILITY (service) first.** Nobody can know in advance how Meta will classify a template: it decides by content, at approval or later, and re-labels about 4 in 10 "service" templates as MARKETING. So whenever the message can honestly be written around the customer's own request, order, appointment, document or payment, write it that way and create it as `UTILITY`. If Meta approves it, it is cheaper and not subject to the marketing limit (errors 131049 / 130472); if Meta re-labels it, it simply continues as a marketing template. Only a clearly promotional message (offer, discount, win-back, invitation) is created as `MARKETING` right away, and never dress a promotion up as service text. After creating, re-check the real category with `GET /templates/{id}` (`category`, `categoryUpdatedByMeta`). The creation response carries this advice in `categoryGuidance.recommendation`; the full guide is `GET /templates/category-guide` (MCP `gambot_template_category_guide`).
+
 Body variables use `{{1}}`, `{{2}}`. Give example values when creating. Optional header (text or image/video/document), footer, and buttons (quick reply, URL, phone).
 
 Keep the body specific and non-promotional for UTILITY, avoid variable-only bodies, and do not start or end with a variable. Rejections usually come from vague text or wrong category.

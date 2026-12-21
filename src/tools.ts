@@ -14,6 +14,15 @@ export interface GambotTool {
 const phone = z.string().describe("Phone number, ideally E.164 international format (country code, digits only, no leading 0), e.g. 972501234567 or 12025551234. A local/national number (e.g. leading 0) is accepted when a country is provided — or when the organization has a saved country from onboarding; otherwise it's rejected as ambiguous.");
 
 // What an agent that CREATES an account must know about the website (see FirestoreService.QueueGambotAiWebsiteBuild: no companyUrl = nothing is built).
+// What an agent that creates a TRIAL account must tell the customer about the limits. The numbers are NOT written here: they come live from Gambot
+// (GET /api/v1/trial-limits = gambot_get_trial_limits, and the trialLimits object of the create response) - one source: Gambot-BE Class/TrialLimits.cs.
+const TRIAL_LIMITS_HINT =
+  "TRIAL LIMITS: the response carries trialLimits (the same object gambot_get_trial_limits returns, also readable BEFORE you create the account). Tell the customer, once and briefly in their language, trialLimits.summary (en/he) - the trial is limited as a whole (not monthly) in AI replies, bot conversations, broadcast, e-mail and API/MCP credits, and saving a card + starting the paid plan lifts all of it. Use only those numbers; never invent others or promise 'unlimited'. ";
+
+// The two payment methods of a Gambot customer (GET /api/v1/onboarding/payment-methods = gambot_get_payment_methods_guide, and the paymentMethods object of the create / status responses) - one source: Gambot-BE Class/PaymentMethodsGuide.cs.
+const PAYMENT_METHODS_HINT =
+  "PAYMENT METHODS: there are TWO, separate - tell the customer BOTH, once and briefly in their language (response paymentMethods.summary, en/he): (1) GAMBOT (the subscription) - NOT required at the start, the free trial needs no card; needed to go on after the trial. (2) META (the WhatsApp Business account) - REQUIRED from the start, without it no template message is sent (error 131042). Meta has NO API for adding a card, so only the customer can add it: give them paymentMethods.metaVideoUrl (walkthrough video) and never offer to enter it or ask for card details for Meta. Details: gambot_get_payment_methods_guide. ";
+
 const COMPANY_URL_HINT =
   "WEBSITE - ASK FOR IT BEFORE CREATING: ask the customer for the business website (or any public page that describes the business: a landing page, Linktree, Google Sites/Wix, a Google Business profile; Facebook/Instagram pages usually can't be scanned) and pass it as companyInfo.companyUrl. It must be the CUSTOMER'S business page - NEVER a page of the platform / agent product you yourself run on (for example a muse.ai page) and never a social profile or video page: those are not scanned, the account is then built without a website and the response carries websiteWarning. " +
   "Right after signup Gambot scans it and builds the account by itself: the AI bot (GAMBOT AI AGENT) with its knowledge and Q&A, the product catalog (online shops), a menu bot and suggested templates. The AI bot is switched on automatically only when the scan is the business's own site with enough content, otherwise it is built OFF. " +
@@ -43,7 +52,7 @@ const customerBaseFields = {
   notes: z.string().optional().describe("Free-text notes on the customer record (max 5000 chars)."),
   ownerId: z.string().optional().describe("Org user id of the account owner."),
   ownerName: z.string().optional(),
-  status: z.enum(["active", "inactive"]).optional().describe("active (default) or inactive."),
+  status: z.string().optional().describe("'active' (default) or 'inactive', or the id / name of one of the organization's own customer statuses (gambot_get_customer_settings)."),
   tags: z.array(z.string()).optional().describe("Free labels. On update this REPLACES the whole list."),
   customFields: z.record(z.any()).optional().describe("Custom field values keyed by field id (merged key by key on update)."),
   customerSince: z.string().optional().describe("ISO date the person/company became a customer (default: now)."),
@@ -88,7 +97,7 @@ export const TOOLS: GambotTool[] = [
       "messaged you in the last 24h). If the window is CLOSED this returns a 409 'conversation_closed' error — do NOT retry free " +
       "text; send an approved template with gambot_send_template instead. If unsure whether the conversation is open, call " +
       "gambot_check_window first. " +
-      "Required: to (E.164) and text. Returns { success, data:{ messageId } } — the messageId is how you VERIFY delivery afterwards with gambot_get_message_status. " +
+      "Required: to (E.164) and text. Returns { success, data:{ messageId, deliveryConfirmed:false } } — success means WhatsApp ACCEPTED the message for sending, NOT that it was delivered (Meta can still reject it seconds later, e.g. a billing problem): tell the user it was 'sent', not 'delivered'. The messageId is how you VERIFY delivery afterwards with gambot_get_message_status (also whenever the user says it did not arrive). " +
       "Likely errors: CONVERSATION_WINDOW_CLOSED (→ gambot_send_template), CONTACT_NOT_FOUND / INVALID_PHONE_NUMBER (ask the user, never guess). " +
       "IMPORTANT — this is for a single person only. If the user wants to message MULTIPLE recipients, a list, a spreadsheet/Excel/CSV, a CRM segment, or says things like 'send to everyone / to all my contacts / to this list', DO NOT call this tool in a loop. Use a campaign instead: gambot_send_campaign_from_excel (for a sheet), gambot_send_campaign (ad-hoc list/segment), or gambot_create_campaign (to save/schedule). Campaigns handle rate-limits, per-recipient variables, opt-out/consent and reporting.",
     inputSchema: {
@@ -104,7 +113,7 @@ export const TOOLS: GambotTool[] = [
     description:
       "Send an approved WhatsApp template with variables to ONE recipient. Can initiate a conversation even outside the 24-hour window. " +
       "Required: to (E.164) and templateId (id or name from gambot_list_templates — it must be APPROVED by Meta). Pass variables[] in body order; if the template has variables, call gambot_get_template_variables first and ask the user for values you do not have. " +
-      "Returns { success, data:{ messageId } } — verify delivery with gambot_get_message_status. " +
+      "Returns { success, data:{ messageId, deliveryConfirmed:false } } — success means WhatsApp ACCEPTED the template for sending, NOT that it was delivered (Meta can still reject it seconds later: no payment method on the WhatsApp account, marketing limits, number not on WhatsApp): tell the user it was 'sent', not 'delivered', and verify with gambot_get_message_status (always when the user says it did not arrive). " +
       "Likely errors: TEMPLATE_NOT_APPROVED / TEMPLATE_NOT_FOUND (→ gambot_list_templates), MISSING_TEMPLATE_VARIABLES (→ gambot_get_template_variables). " +
       "IMPORTANT — single recipient only. For a BULK/broadcast send (multiple numbers, an Excel/CSV/spreadsheet the user uploaded, a CRM segment, or 'send to everyone / all contacts / this list'), DO NOT loop this tool. Use a campaign: gambot_send_campaign_from_excel (read the sheet and map columns → template variables), gambot_send_campaign (ad-hoc list/segment, no save), or gambot_create_campaign (save and/or schedule once/recurring). Campaigns manage throughput, per-row variables, opt-out/consent and delivery reports.",
     inputSchema: {
@@ -138,7 +147,8 @@ export const TOOLS: GambotTool[] = [
       "a plain-language explanation of the Meta error. For marketing-limit failures (131049 / 130472 / 131050) serviceAlternative.applies=true means the template is MARKETING: " +
       "tell the user it is a marketing-policy block (not a bug), that retrying the same marketing template will usually fail again, and offer to create a SERVICE (UTILITY) " +
       "template for the transactional part of the message (see serviceAlternative.guide / gambot_template_category_guide), or send free text if the 24h window is open. " +
-      "If status=failed with Meta error 131042 the response also carries a paymentIssue block: the WhatsApp Business API payment method is SEPARATE from the Meta Ads one — tell the user to add one in Meta Business Settings ▸ Billing.",
+      "If status=failed with Meta error 131042 the response also carries a paymentIssue block: the WhatsApp Business API payment method is SEPARATE from the Meta Ads one — tell the user to add one in Meta Business Settings ▸ Billing, and give them the walkthrough video (failureInfo.videoUrl / paymentIssue.videoUrl). Until it is added NO template is sent. " +
+      "If failureInfo.smsFallback is present and enabled=false (errors 131026 / 131049 / 130472: the person may still be reachable), offer the user 'SMS fallback for WhatsApp' (Settings > General): undeliverable messages are then sent automatically as an SMS, about 9 agorot per SMS. You cannot switch it on yourself: tell the user it is a toggle in the Gambot app (Settings > General > 'SMS fallback for WhatsApp') and that it applies to future messages.",
     inputSchema: {
       messageId: z.string().describe("The message id (wamid…) returned when the message was sent."),
       phone: z.string().optional().describe("Recipient phone (E.164) — recommended for a fast exact lookup."),
@@ -155,7 +165,8 @@ export const TOOLS: GambotTool[] = [
       "with per-contact METADATA only — name, phone, last-message time and a short last-message preview, plus status/tags/owner. " +
       "It does NOT return the message history/content. To read the messages of ONE conversation use " +
       "gambot_get_conversation_messages; to read message CONTENT across ALL conversations for a period (e.g. 'today') use " +
-      "gambot_analytics_transcript.",
+      "gambot_analytics_transcript. Every item has a `channel` (whatsapp | instagram | messenger | website): for instagram / messenger the `phone` field is a chat key (ms_ig_… / ms_fb_…), not a number - " +
+      "use gambot_list_social_conversations / gambot_get_social_messages / gambot_send_social_message for those, never gambot_send_text.",
     inputSchema: {
       pageNumber: z.number().int().optional(),
       pageSize: z.number().int().max(200).optional(),
@@ -188,6 +199,63 @@ export const TOOLS: GambotTool[] = [
         before: a.before,
         after: a.after,
       }),
+  },
+
+  // ── Messenger + Instagram direct messages ───────────────────────────────────
+  {
+    name: "gambot_list_social_accounts",
+    title: "List connected Facebook Pages / Instagram accounts (DMs)",
+    description:
+      "List the Facebook Pages and linked Instagram accounts connected to this organization for DIRECT MESSAGES (Messenger + Instagram DMs). Call it first when the user talks about Instagram / Facebook / Messenger messages: an empty list means nothing is connected, and a PERSON has to connect it in the Gambot app (Settings > Connections; Premium plan and above) - you cannot do that through the API. " +
+      "Returns { count, items:[ { pageId, pageName, messenger, instagram:{ userId, username } | null, subscribed, needsReauth, autoReplyDm, autoReplyComments, privateReplyToComments, connectedAt } ] } (no tokens). needsReauth=true means the connection expired: a person must reconnect it. " +
+      "Only DMs are available through the API - comments are not.",
+    inputSchema: {},
+    run: (c) => c.get("/social/accounts"),
+  },
+  {
+    name: "gambot_list_social_conversations",
+    title: "List Messenger / Instagram DM conversations",
+    description:
+      "List the Messenger and Instagram DIRECT-MESSAGE conversations, most recent message first (metadata only: who, last message preview and time, owner, status). Each item is identified by `chatKey` (ms_ig_… = Instagram, ms_fb_… = Messenger) - there is NO phone number for these chats. " +
+      "Use that chatKey with gambot_get_social_messages (read the thread) and gambot_send_social_message (answer). Filter with platform=instagram|messenger. " +
+      "Returns { pageNumber, pageSize, count, total, items:[ { chatKey, channel, pageId, name, lastMessage, lastMessageTime, lastMessageDirection, unreadCount, ownerName, conversationStatus, tags } ] }. For WhatsApp use gambot_list_conversations.",
+    inputSchema: {
+      platform: z.enum(["instagram", "messenger"]).optional().describe("Only this platform. Omit for both."),
+      pageNumber: z.number().int().optional(),
+      pageSize: z.number().int().max(200).optional(),
+      search: z.string().optional().describe("Part of the customer's name."),
+    },
+    run: (c, a) => c.get("/social/conversations", { platform: a.platform, pageNumber: a.pageNumber, pageSize: a.pageSize, search: a.search }),
+  },
+  {
+    name: "gambot_get_social_messages",
+    title: "Get Messenger / Instagram DM thread",
+    description:
+      "Read the message history of ONE Messenger / Instagram DM conversation (chatKey from gambot_list_social_conversations, or `message.chatKey` of an incoming_message webhook with channel=messenger|instagram), newest first, paginated with before / after = a messageId of this chat. " +
+      "The first page (no cursor) also returns `window`: { open, canSendFreeText, lastCustomerMessageAt, expiresAt } - the 24-hour window in which Meta lets you answer automatically (check it before gambot_send_social_message). " +
+      "Each message: { messageId, direction (incoming|outgoing), senderName, text, time, status (sent|delivered|read, outgoing only), deletedByCustomer? }. A message the customer deleted comes back as a placeholder with deletedByCustomer=true (its text is never handed out). Attachments (photos, voice notes, files) come as a placeholder text only: tell the user a media message arrived, do not claim to have seen it. " +
+      "Use this also to confirm delivery of a message you sent: its `status` moves sent -> delivered -> read.",
+    inputSchema: {
+      chatKey: z.string().describe("The chat key (ms_ig_… / ms_fb_…) from gambot_list_social_conversations. Never invent one."),
+      pageSize: z.number().int().max(200).optional(),
+      before: z.string().optional().describe("messageId: return the messages OLDER than it."),
+      after: z.string().optional().describe("messageId: return the messages NEWER than it."),
+    },
+    run: (c, a) => c.get(`/social/conversations/${encodeURIComponent(a.chatKey)}/messages`, { pageSize: a.pageSize, before: a.before, after: a.after }),
+  },
+  {
+    name: "gambot_send_social_message",
+    title: "Send a Messenger / Instagram DM",
+    description:
+      "Answer ONE Messenger or Instagram DM conversation with free text (max 1000 characters). Required: chatKey (ms_ig_… / ms_fb_… from gambot_list_social_conversations or an incoming_message webhook's message.chatKey) and text. You can only ANSWER a person who messaged the business: there is no way to start a DM with someone who never wrote, and there are NO templates in Messenger / Instagram. " +
+      "Meta lets an automated sender answer only within 24 hours of the customer's last message: outside it the call fails with 409 SOCIAL_WINDOW_CLOSED - do NOT retry; tell the user the customer has to write again (a team member can still answer from the Gambot inbox for up to 7 days). Check gambot_get_social_messages `window` first when unsure. " +
+      "Returns { success, data:{ messageId, chatKey, channel, deliveryConfirmed:false } } - success means Meta ACCEPTED the message, not that it was delivered or read: say 'sent'; confirm later with gambot_get_social_messages (status). " +
+      "Counts like a WhatsApp message in the trial API-credit allowance. One recipient per call; never loop it to message many people. For a phone number / WhatsApp use gambot_send_text.",
+    inputSchema: {
+      chatKey: z.string().describe("The chat key (ms_ig_… / ms_fb_…). Never invent one."),
+      text: z.string().max(1000).describe("The message text (max 1000 characters)."),
+    },
+    run: (c, a) => c.post("/social/messages/send-text", { chatKey: a.chatKey, text: a.text }),
   },
   {
     name: "gambot_get_media_url",
@@ -394,8 +462,8 @@ export const TOOLS: GambotTool[] = [
     description:
       "Explains the difference between SERVICE (UTILITY) and MARKETING WhatsApp templates and how Meta decides: what makes a template qualify as UTILITY, " +
       "what makes Meta re-label it as MARKETING, why UTILITY is cheaper and less error-prone (marketing templates can fail with 131049 'healthy ecosystem' / " +
-      "130472 'experiment' limits), concrete rewrite tips and generic service-template examples. Call it BEFORE gambot_create_template when the user wants a " +
-      "UTILITY template, and whenever gambot_get_message_status returns failureInfo.serviceAlternative.applies=true.",
+      "130472 'experiment' limits), concrete rewrite tips and generic service-template examples. It also carries the default for EVERY template: try SERVICE (UTILITY) first, because nobody can know in advance how Meta will classify it (`recommendation`). " +
+      "Call it BEFORE gambot_create_template, and whenever gambot_get_message_status returns failureInfo.serviceAlternative.applies=true.",
     inputSchema: {},
     run: (c) => c.get("/templates/category-guide"),
   },
@@ -463,8 +531,13 @@ export const TOOLS: GambotTool[] = [
       "payment, delivery, reminder of their appointment) - cheaper and far less likely to hit Meta marketing limits (errors 131049/130472) " +
       "than MARKETING (promotion, offers, win-back, 'come back'). Meta - not us - decides the final category by CONTENT and often re-labels a " +
       "UTILITY template that sounds promotional as MARKETING (~4 in 10 in our data). The response carries `categoryGuidance` (what Meta looks for, " +
-      "an AI estimate of the chance this draft is approved as UTILITY, and a warning when it is likely to be re-categorized). READ IT and tell the user; " +
-      "if the content is truly promotional, create it as MARKETING instead of looping on rewrites. Full rules: gambot_template_category_guide. " +
+      "an AI estimate of the chance this draft is approved as UTILITY, a warning when it is likely to be re-categorized, and a `recommendation`). READ IT and tell the user. " +
+      "DEFAULT = SERVICE FIRST: nobody can know in advance how Meta will classify a template (it decides by content, at approval or later, and re-labels ~4 in 10 'service' templates as MARKETING), " +
+      "so whenever the message can honestly be written around the customer's own request / order / appointment / document / payment, write it that way and create it as UTILITY first - " +
+      "if Meta approves it you get the cheaper category without the marketing limit; if Meta re-labels it, it simply continues as marketing. " +
+      "Only a clearly promotional message (offer, discount, win-back, invitation) is created as MARKETING right away, and never dress a promotion up as service text. " +
+      "After creating, re-check the real category with gambot_get_template ('category', 'categoryUpdatedByMeta') and tell the user what Meta decided. " +
+      "Do not loop on rewrites: one honest service version, then accept Meta's decision. Full rules: gambot_template_category_guide. " +
       "The new template starts as PENDING (awaiting Meta approval). You do NOT have to wait for approval to SCHEDULE with it: you can " +
       "immediately call gambot_create_campaign with campaignTrigger='Scheduled' and this template's id — it just has to be APPROVED before the scheduled runAt.",
     inputSchema: {
@@ -1206,17 +1279,25 @@ export const TOOLS: GambotTool[] = [
     title: "List / search customers",
     description:
       "List the organization's CUSTOMERS - companies or private people that already bought (a different record from a contact or a lead; contacts, leads, quotes, cases, invoices and orders can point at a customer). " +
-      "Filter by free-text search (name or email contains it; 3+ digits also match the tax id / phone), status (active | inactive) and type (company | private). Sorted by name; paginated with limit (1-200, default 50) + offset. " +
+      "Filter by free-text search (name or email contains it; 3+ digits also match the tax id / phone), status (active | inactive = the open / closed groups, or the id / name of one of the organization's own statuses), type (company | private), tag (exact), ownerId, city / industry (contain this text). Sorted by name; paginated with limit (1-200, default 50) + offset. " +
       "Returns { total, count, limit, offset, items:[ { id, name, type, taxId, phone, email, website, address, city, country, industry, notes, ownerId, ownerName, status, tags, customFields, primaryContactName, primaryContactPhone, contactsCount, customerSince, createdVia, createdOn, modifiedOn } ] } " +
       "(no activity timeline - use gambot_get_customer for it). Use this BEFORE creating a customer to check whether one already exists.",
     inputSchema: {
       search: z.string().optional().describe("Name / email text, or 3+ digits of a tax id / phone."),
-      status: z.enum(["active", "inactive"]).optional(),
+      status: z.string().optional().describe("'active' / 'inactive' (open / closed groups) or the id / name of one of the organization's own customer statuses (gambot_get_customer_settings)."),
       type: z.enum(["company", "private"]).optional(),
+      tag: z.string().optional().describe("Only customers that carry this tag (exact, case-insensitive)."),
+      ownerId: z.string().optional().describe("Only customers owned by this org user id."),
+      city: z.string().optional().describe("City contains this text."),
+      industry: z.string().optional().describe("Industry contains this text."),
       limit: z.number().int().min(1).max(200).optional(),
       offset: z.number().int().min(0).optional(),
     },
-    run: (c, a) => c.get("/customers", { search: a.search, status: a.status, type: a.type, limit: a.limit, offset: a.offset }),
+    run: (c, a) => {
+      // tag / ownerId / city / industry are forwarded only when given (the request is identical to before for the original filters)
+      const { search, status, type, limit, offset, ...more } = a;
+      return c.get("/customers", { search, status, type, limit, offset, ...more });
+    },
   },
   {
     name: "gambot_get_customer",
@@ -1343,6 +1424,259 @@ export const TOOLS: GambotTool[] = [
       customerPhone: z.string().optional().describe("The customer's own phone, when different from the lead's contact."),
     },
     run: (c, a) => c.post("/customers/convert-lead", a),
+  },
+  {
+    name: "gambot_get_customers_summary",
+    title: "Customers summary (counts per status, top tags)",
+    description:
+      "How many customers the organization has - in total and per status - and the most used tags. Cheap: use it to answer 'how many customers / how many active / which tags are used' instead of paging through gambot_list_customers. " +
+      "Returns { total, byStatus:[ { id, name, isInactive, count } ], topTags:[ { tag, count } ] }. byStatus ids are what gambot_list_customers(status) and gambot_update_customer(status) accept.",
+    inputSchema: {},
+    run: (c) => c.get("/customers/summary"),
+  },
+  {
+    name: "gambot_get_customer_settings",
+    title: "Customer settings (statuses, custom fields, auto-create)",
+    description:
+      "The organization's customer settings: statuses [{ id, name, nameEn, color, isInactive, isDefault, order }] (always includes 'active' and 'inactive'; the org may have more - pass a status id or name to gambot_create_customer / gambot_update_customer / gambot_list_customers), " +
+      "customFields [{ id, label, type, options? }] (the definitions behind customer.customFields - use the id as the key), and autoCreateOnWon (true = a lead that reaches a 'won' stage becomes a customer automatically). " +
+      "Call it BEFORE writing customFields or a non-default status.",
+    inputSchema: {},
+    run: (c) => c.get("/customers/settings"),
+  },
+  {
+    name: "gambot_update_customer_settings",
+    title: "Update customer settings (statuses, auto-create)",
+    description:
+      "Change the customer statuses and/or the 'create a customer when a lead is won' switch. Send at least one. " +
+      "statuses REPLACES the whole list: read it with gambot_get_customer_settings, edit it, send ALL of it back and keep the id of every existing status (a status without an id is created new). 'active' and 'inactive' always exist. " +
+      "A status that customers still use cannot be removed (HTTP 409 STATUS_IN_USE with data.statusesInUse) - move those customers with gambot_update_customer first. " +
+      "Custom field definitions are managed in the app (Settings > Customers), not here. Returns the settings after the update.",
+    inputSchema: {
+      statuses: z
+        .array(
+          z.object({
+            id: z.string().optional().describe("Keep the id of an existing status; omit it to create a new one."),
+            name: z.string().describe("Status name (max 40 chars)."),
+            nameEn: z.string().optional(),
+            color: z.string().optional().describe("Hex color like #22c55e."),
+            isInactive: z.boolean().optional().describe("true = customers in this status count as inactive."),
+            isDefault: z.boolean().optional().describe("true = the status new customers get (only one)."),
+          })
+        )
+        .min(1)
+        .max(30)
+        .optional()
+        .describe("The complete list of statuses (max 30)."),
+      autoCreateOnWon: z.boolean().optional().describe("Create a customer automatically when a lead reaches a 'won' stage."),
+    },
+    run: (c, a) => c.patch("/customers/settings", { statuses: a.statuses, autoCreateOnWon: a.autoCreateOnWon }),
+  },
+  {
+    name: "gambot_add_customer_note",
+    title: "Add a note to a customer",
+    description:
+      "Add a note to the customer's activity timeline (what the Notes box on the customer page does; it shows in gambot_get_customer -> activity). Notes are append-only here. " +
+      "Use gambot_update_customer(notes) instead to change the customer's own free-text notes field. Returns { customerId, entry }.",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      note: z.string().min(1).max(5000).describe("The note text."),
+    },
+    run: (c, a) => c.post(`/customers/${encodeURIComponent(a.customerId)}/notes`, { note: a.note }),
+  },
+  {
+    name: "gambot_create_customer_task",
+    title: "Create a task for a customer",
+    description:
+      "Create a task linked to a customer (it appears in the customer's tasks - gambot_get_customer_overview -> tasks - and in the organization's task list). Needs the customers:write and tasks:write scopes. " +
+      "title is required; dueDate is an ISO date/time; assignedToId / assignedToName set the assignee. Returns { customerId, taskId }. Change it later with gambot_update_task.",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      title: z.string().min(1).describe("Task title."),
+      description: z.string().optional(),
+      status: z.string().optional().describe("Default 'open'."),
+      priority: z.string().optional().describe("low | medium (default) | high."),
+      taskType: z.string().optional().describe("Default 'general'."),
+      dueDate: z.string().optional().describe("ISO date/time."),
+      assignedToId: z.string().optional().describe("Org user id of the assignee."),
+      assignedToName: z.string().optional(),
+    },
+    run: (c, a) => {
+      const { customerId, ...rest } = a;
+      return c.post(`/customers/${encodeURIComponent(customerId)}/tasks`, rest);
+    },
+  },
+  {
+    name: "gambot_link_customer_record",
+    title: "Link a lead / quote / case / invoice / order to a customer",
+    description:
+      "Put ONE existing lead, quote, case, invoice or order under a customer (one that belonged to another customer is moved). The record must exist. " +
+      "To attach everything a contact has at once use gambot_link_customer_contact. Returns { customerId, customerName, recordType, recordId, previousCustomerId }.",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      recordType: z.enum(["lead", "quote", "case", "invoice", "order"]).describe("What kind of record."),
+      recordId: z.string().describe("The record's id (from gambot_list_leads / gambot_list_quotes / gambot_list_cases / gambot_list_invoices / gambot_list_orders)."),
+    },
+    run: (c, a) => c.post(`/customers/${encodeURIComponent(a.customerId)}/records`, { recordType: a.recordType, recordId: a.recordId }),
+  },
+  {
+    name: "gambot_unlink_customer_record",
+    title: "Remove a lead / quote / case / invoice / order from a customer",
+    description:
+      "Take ONE lead, quote, case, invoice or order out of a customer. Only the customer link is cleared - the record is kept; nothing changes when it does not belong to this customer. Returns { customerId, recordType, recordId }.",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      recordType: z.enum(["lead", "quote", "case", "invoice", "order"]).describe("What kind of record."),
+      recordId: z.string().describe("The record's id."),
+    },
+    run: (c, a) =>
+      c.del(`/customers/${encodeURIComponent(a.customerId)}/records/${encodeURIComponent(a.recordType)}/${encodeURIComponent(a.recordId)}`),
+  },
+  {
+    name: "gambot_get_customer_linked_items",
+    title: "A customer's documents, meetings, payments, forms",
+    description:
+      "What else is tied to a customer besides its records: e-signature documents (documents), documents generated from a template (generated), web-form submissions (webForms), WhatsApp-flow forms (flows), meetings, payments and custom-table records (records). " +
+      "Ask for one section when you only need that (section) and keep limit small - every section can hold up to 100 rows. " +
+      "Returns { customerId, sections:{ <name>:{ total, count, items[] } }, errors[] } (a section that failed is listed in errors; the others still return).",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      section: z.enum(["documents", "generated", "webForms", "flows", "meetings", "payments", "records"]).optional().describe("Only this section (default: all)."),
+      limit: z.number().int().min(1).max(100).optional().describe("Rows per section (default 25)."),
+    },
+    run: (c, a) => c.get(`/customers/${encodeURIComponent(a.customerId)}/linked-items`, { section: a.section, limit: a.limit }),
+  },
+  {
+    name: "gambot_import_customers",
+    title: "Import / upsert customers in bulk",
+    description:
+      "Create or update many customers in one call (up to 200 rows; split bigger files into batches) - the same import as the 'Import customers' screen. " +
+      "A row matches an existing customer by taxId, then phone, then email. duplicateStrategy: skip (default - leave the existing customer untouched), update (non-empty cells overwrite the existing customer) or create_new (always create). " +
+      "Row fields: name (required), type, taxId, phone, email, website, address, city, country, industry, notes, status (an org status id or name), ownerName, tags (array of strings), customerSince, contactPhone (existing contacts to link - comma separated; contacts that belong to another customer are left alone), customFields { id: value }. " +
+      "Imports do not fire customer automations. Returns { created, updated, skipped, failed, contactsLinked, contactsNotFound, contactsTaken, rows:[ { row, name, result: created|updated|skipped|error, customerId?, reason?, warnings? } ] }. " +
+      "Show the user the counts and any error rows afterwards.",
+    inputSchema: {
+      rows: z
+        .array(
+          z
+            .object({
+              ...customerFields,
+              name: z.string().describe("Customer name (required)."),
+              contactPhone: z.string().optional().describe("Phone(s) of EXISTING contacts to link to this customer, comma separated."),
+              row: z.number().int().optional().describe("Spreadsheet row number, echoed back in the result."),
+            })
+            .passthrough()
+        )
+        .min(1)
+        .max(200)
+        .describe("The customers (max 200)."),
+      duplicateStrategy: z.enum(["skip", "update", "create_new"]).optional().describe("What to do when a row matches an existing customer (default skip)."),
+    },
+    run: (c, a) => c.post("/customers/import", { rows: a.rows, duplicateStrategy: a.duplicateStrategy }),
+  },
+  {
+    name: "gambot_list_customer_files",
+    title: "List a customer's files and folders",
+    description:
+      "The files and folders stored on a customer (the Media tab of the customer page). Always returns folders [{ id, name, color }] and customerFiles [{ id, name, url, fileType, mimeType, size, folderId, createdOn, uploadedByName }] (url = a permanent link). " +
+      "include='contacts' also returns contactFiles (files uploaded to the customer's contacts) and include='chat' the media from the WhatsApp conversations of its contacts (read-only); both can be sent comma separated. limit (1-400, default 100) caps each list; counts shows the real totals. " +
+      "Returns { customerId, counts, folders, customerFiles, contactFiles?, chat? }.",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      include: z.string().optional().describe("'contacts', 'chat' or 'contacts,chat'."),
+      limit: z.number().int().min(1).max(400).optional().describe("Max rows per list (default 100)."),
+    },
+    run: (c, a) => c.get(`/customers/${encodeURIComponent(a.customerId)}/media`, { include: a.include, limit: a.limit }),
+  },
+  {
+    name: "gambot_upload_customer_file",
+    title: "Upload a file to a customer",
+    description:
+      "Store ONE file on a customer (max 50 MB). Provide the content as url (a PUBLIC http(s) link - Gambot downloads it; preferred), contentBase64, or text (for a small text file). " +
+      "fileName is recommended (with its extension); contentType is detected when omitted; folderId puts it straight into one of the customer's folders (gambot_list_customer_files). " +
+      "Returns { customerId, file:{ id, name, url (permanent link), fileType, mimeType, size, folderId } }.",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      url: z.string().optional().describe("Public http(s) URL of the file."),
+      contentBase64: z.string().optional().describe("The file bytes, base64 (a data: URI is accepted). Use url for anything big."),
+      text: z.string().optional().describe("Text content, for a small text file."),
+      fileName: z.string().optional().describe("File name including the extension, e.g. contract.pdf."),
+      contentType: z.string().optional().describe("MIME type, e.g. application/pdf."),
+      folderId: z.string().optional().describe("One of the customer's folders."),
+    },
+    run: async (c, a) => {
+      if (!a.url && !a.contentBase64 && a.text === undefined) throw new Error("Provide one of: url, contentBase64, text.");
+      const { customerId, ...rest } = a;
+      return c.post(`/customers/${encodeURIComponent(customerId)}/media`, rest);
+    },
+  },
+  {
+    name: "gambot_create_customer_folder",
+    title: "Create a folder for a customer's files",
+    description: "Create a folder on a customer (max 100 per customer; names are unique per customer, case-insensitive - FOLDER_EXISTS otherwise). Returns { customerId, folder:{ id, name, color } }.",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      name: z.string().min(1).max(80).describe("Folder name."),
+      color: z.string().optional().describe("Hex color like #6366f1."),
+    },
+    run: (c, a) => c.post(`/customers/${encodeURIComponent(a.customerId)}/media/folders`, { name: a.name, color: a.color }),
+  },
+  {
+    name: "gambot_update_customer_folder",
+    title: "Rename / recolor a customer's folder",
+    description: "Rename and/or recolor one of the customer's folders. Send name and/or color. Returns { customerId, folder }.",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      folderId: z.string().describe("Folder id (from gambot_list_customer_files)."),
+      name: z.string().min(1).max(80).optional(),
+      color: z.string().optional().describe("Hex color like #6366f1."),
+    },
+    run: (c, a) =>
+      c.patch(`/customers/${encodeURIComponent(a.customerId)}/media/folders/${encodeURIComponent(a.folderId)}`, { name: a.name, color: a.color }),
+  },
+  {
+    name: "gambot_delete_customer_folder",
+    title: "Delete a customer's folder",
+    description:
+      "Delete one of the customer's folders. A folder that still holds files is refused (FOLDER_NOT_EMPTY, HTTP 409) - move the files out first (gambot_move_customer_files), or pass keepFiles=true to delete only the folder (its files stay with the customer, without a folder). " +
+      "No file is ever deleted by this tool. Confirm with the user first. Returns { customerId, folderId }.",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      folderId: z.string().describe("Folder id (from gambot_list_customer_files)."),
+      keepFiles: z.boolean().optional().describe("true = delete a non-empty folder; its files stay with the customer, without a folder."),
+    },
+    run: (c, a) =>
+      c.del(`/customers/${encodeURIComponent(a.customerId)}/media/folders/${encodeURIComponent(a.folderId)}`, { keepFiles: a.keepFiles }),
+  },
+  {
+    name: "gambot_move_customer_files",
+    title: "Move customer files into a folder",
+    description:
+      "Put files in one of the customer's folders - or take them out of their folder (folderId = empty string). Nothing is copied or deleted. fileIds are the customer's own files (gambot_list_customer_files -> customerFiles); " +
+      "to move a contact file or chat media use items [{ id, source:'contact'|'chat' }] instead. Max 200 per call. Returns { customerId, folderId, moved }.",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      folderId: z.string().describe("Target folder id, or an empty string to take the files out of their folder."),
+      fileIds: z.array(z.string()).optional().describe("Ids of the customer's own files."),
+      items: z
+        .array(z.object({ id: z.string(), source: z.enum(["customer", "contact", "chat"]).optional().describe("Default 'customer'.") }))
+        .optional()
+        .describe("Files of any source: [{ id, source }]."),
+    },
+    run: (c, a) =>
+      c.post(`/customers/${encodeURIComponent(a.customerId)}/media/move`, { folderId: a.folderId, fileIds: a.fileIds, items: a.items }),
+  },
+  {
+    name: "gambot_delete_customer_files",
+    title: "Delete files from a customer",
+    description:
+      "PERMANENTLY delete files that were uploaded to the customer (the stored file goes too; cannot be undone) - confirm with the user first. Max 200 per call. " +
+      "Only the customer's own files are deleted; contact files and chat media are never touched. Returns { customerId, requested, deleted } (deleted < requested means some ids were not this customer's files).",
+    inputSchema: {
+      customerId: z.string().describe("Customer id (from gambot_list_customers)."),
+      fileIds: z.array(z.string()).min(1).max(200).describe("Ids from gambot_list_customer_files -> customerFiles."),
+    },
+    run: (c, a) => c.post(`/customers/${encodeURIComponent(a.customerId)}/media/delete`, { fileIds: a.fileIds }),
   },
 
   // ── Tasks (read + update) ────────────────────────────────────────────────────
@@ -2767,7 +3101,7 @@ export const TOOLS: GambotTool[] = [
       "WHEN THE AI STAYS SILENT (setup tab): ignorePersonalChats (bool) = 'family & friends' protection: when the agent recognises a clearly private conversation it tags the contact \"אישי - לא עסקי\" / \"Personal - Not Business\", " +
       "hands the chat to the owner and sends nothing (on by default in new accounts' agents; the agent's TRIGGER must also exclude that tag - see the Gambot AI section of the server instructions); " +
       "personalChatsTestNumbers (list of phone numbers, any format) = numbers the AI never treats as a private chat - for the owner who tests the agent from a relative's / friend's phone (it does not remove a tag already on the contact); " +
-      "stopOnBot (bool) = go silent when the other side is itself a bot / auto-responder (prevents bot-to-bot loops); doNotRespondWhen (text) / resumeAfterValue+resumeAfterUnit / resumeWhenText = silence rules. " +
+      "stopOnBot (bool) = rare last-resort guard: the AI decides per message whether the conversation is just grinding water and going nowhere (bot-to-bot, or a person repeating the same thing dozens of times) and then skips that one message; while anything is moving, or in doubt, the agent answers; doNotRespondWhen (text) / resumeAfterValue+resumeAfterUnit / resumeWhenText = silence rules. " +
       "SELLING IN THE CHAT (communication + calendar tabs): paymentLinks = { enabled, linkTo:'both'|'contact'|'lead', notifyAfterPaid (default true), afterPaidMessage, items:[{ id, name, amount, vatInclusive (false = amount is BEFORE VAT and VAT is added), payments, meetingMinutes, whenToUse, description }] } lets the AI create a clearing payment link for the customer (the owner fixes the items/prices, the AI only picks the item; needs an active clearing provider in the org settings; the customer gets a WhatsApp message when paid). " +
       "schedulingRequiresPayment (bool, calendar tab; needs paymentLinks.enabled) = the AI books a calendar meeting only after a provider-confirmed payment, one meeting per payment. The conditions for offering it go in botInstructions. " +
       "OTHER TABS (a new account's agent already has most of them - read the tab first, item shapes are in the server instructions): triggers = triggeredActions (automatic actions: tag / status / task / email / WhatsApp / owner change ... on a condition such as conversation_completed or lead_hot); " +
@@ -3025,6 +3359,8 @@ export const TOOLS: GambotTool[] = [
       "GLOBAL: send companyInfo.timezone (IANA) and companyInfo.country (ISO-3166 alpha-2) — they drive scheduling and locale. Neither hard-fails: a missing/invalid timezone is derived from country (else defaults to Asia/Jerusalem). " +
       COMPANY_URL_HINT +
       "AFTER CREATING: the contact person keeps getting WhatsApp reminders from Gambot to finish onboarding (WhatsApp connection) until they connect - tell the customer to expect them; see gambot_get_onboarding_status for the full list of what Gambot sends. " +
+      TRIAL_LIMITS_HINT +
+      PAYMENT_METHODS_HINT +
       "For a paid account with a card on file (no trial) use gambot_create_paid_account instead. After creating, connect WhatsApp via the returned wabaConnectUrl or gambot_exchange_waba_token.",
     inputSchema: {
       plan: z.string().optional().describe("Basic / Premium / Enterprise."),
@@ -3053,6 +3389,7 @@ export const TOOLS: GambotTool[] = [
       "the card is verified first, then (if buying a number: simInfo.purchaseInTwilio=true + simInfo.selectedSimNumber) the number is bought and the FIRST period (plan + SIM) is charged immediately - prepaid, no trial for the subscription or the SIM. If the charge fails nothing is created and the number is released. The card token is then saved for renewals. " +
       "Use this when an AI agent has the customer's card and should provision a paying account in one call. Same number options and the same graceful " +
       "companyInfo.timezone/country handling as gambot_create_trial_account (neither hard-fails). The raw card is sent only to the PCI-compliant clearing provider and never stored. " +
+      "This card is the GAMBOT subscription card only - the customer STILL has to add the separate Meta payment method for the WhatsApp account (required before any template is sent; no API for it). " + PAYMENT_METHODS_HINT +
       COMPANY_URL_HINT,
     inputSchema: {
       plan: z.string().optional().describe("Basic / Premium / Enterprise."),
@@ -3082,8 +3419,10 @@ export const TOOLS: GambotTool[] = [
     description:
       "Verify a card with the clearing provider (Tranzila) and save its token to an organization, so an AI agent with the customer's card can put a " +
       "payment method on file without the hosted page. The raw card is sent only to the PCI-compliant clearing provider and never stored. " +
-      "For a hosted alternative (customer types the card), use gambot_create_payment_link. " +
-      "IMPORTANT — for an organization that is still on a FREE TRIAL, saving a card here STARTS THE PAID PLAN: the trial caps (300 broadcast messages, trial AI-reply and email caps) are lifted immediately, " +
+      "This is the GAMBOT subscription card ONLY: the separate payment method of the WhatsApp Business account at META (required before any template is sent) CANNOT be added by any API/MCP - Meta needs cardholder verification; the customer adds it himself (video + exact path: gambot_get_payment_methods_guide), and you must never ask for card details for Meta. " +
+      "Use it only when the customer gave you the card for exactly this purpose and approved it; never repeat, log or store the card number / CVV. " +
+      "For a hosted alternative (customer types the card, the card never reaches you), use gambot_create_payment_link. " +
+      "IMPORTANT — for an organization that is still on a FREE TRIAL, saving a card here STARTS THE PAID PLAN: ALL the trial limits (AI replies, bot conversations, broadcast, e-mail, API/MCP credits - see gambot_get_trial_limits) are lifted immediately, " +
       "the account becomes active and the FIRST CHARGE is scheduled for TOMORROW. Confirm with the customer before calling. The response field paidPlanStarted=true tells you this happened. " +
       "Pass startPaidPlan=false only to store the card WITHOUT converting (the trial and its caps continue). For an already-paying organization this only updates the card; nothing else changes.",
     inputSchema: {
@@ -3106,7 +3445,8 @@ export const TOOLS: GambotTool[] = [
       "ONBOARDING ONLY — build a hosted link where a NEW Gambot customer saves a card on file for their Gambot subscription. Card data is never handled by the API — share the URL; the card token is saved on success. " +
       "NOT for charging an organization's own customers — for that use gambot_create_clearing_payment_link. " +
       "IMPORTANT — if the organization is still on a FREE TRIAL, the link is a 'Start paid plan' step: once the customer saves the card the paid plan starts (trial caps lifted, account active, FIRST CHARGE scheduled for TOMORROW). " +
-      "Tell the customer this before sharing the link. Pass startPaidPlan=false to only store the card and stay on trial. For an already-paying organization the link just updates the card.",
+      "Tell the customer this before sharing the link. Pass startPaidPlan=false to only store the card and stay on trial. For an already-paying organization the link just updates the card. " +
+      "This is the GAMBOT card only - the separate Meta payment method for the WhatsApp account is added by the customer in Meta (no API; see gambot_get_payment_methods_guide).",
     inputSchema: {
       organizationName: z.string(),
       startPaidPlan: z
@@ -3219,7 +3559,8 @@ export const TOOLS: GambotTool[] = [
     description:
       "Check where an organization is in onboarding: whether the account exists, a card is on file, and WhatsApp (WABA) is connected. " +
       "Use this to POLL after create-trial (Meta Embedded Signup finishes in the browser, not in the agent). Returns " +
-      "{ accountCreated, cardOnFile, wabaConnected, status (not_found|account_created|connected), aiBot, wabaConnectUrl, paymentUrl, nextStep }. " +
+      "{ accountCreated, cardOnFile, wabaConnected, status (not_found|account_created|connected), aiBot, wabaConnectUrl, paymentUrl, paymentMethods, nextStep }. " +
+      "cardOnFile is the GAMBOT subscription card only - it does NOT tell you whether the Meta payment method of the WhatsApp account exists (that one is required to send templates and only the customer can add it: paymentMethods.metaVideoUrl); never say 'fully set up' because cardOnFile is true. " +
       "aiBot = the AI bot Gambot built from the website given at signup: { state: on | off | building | not_built, hasWebsite, note, heldReason? }. " +
       "on = it is switched on and answering; off = built but kept OFF (site not provably the business's own, or too little content - the owner switches it on in the app); " +
       "building = the background scan is still running (poll again in a few minutes); not_built = no website was given, so there is no AI bot. Tell the customer the state and the note. If aiBot is missing from the response, do not claim anything about the bot being on or off. " +
@@ -3230,6 +3571,30 @@ export const TOOLS: GambotTool[] = [
       "Public — works without a token.",
     inputSchema: { organization: z.string() },
     run: (c, a) => c.get("/onboarding/status", { organization: a.organization }),
+  },
+  {
+    name: "gambot_get_trial_limits",
+    title: "Get free-trial limits",
+    description:
+      "What the FREE TRIAL includes, in one place (public - works without a token; the numbers come live from Gambot, never from memory): the trial length, every lifetime limit of the whole trial (AI bot replies, new bot conversations, " +
+      "WhatsApp broadcast messages, marketing e-mails, API/MCP credits), HOW API/MCP credits are counted (MESSAGES only: 1 per message sent, 0.25 per incoming message forwarded to the customer's webhook, 1 per campaign recipient; reading data and configuring - AI settings, bots, templates - is free), " +
+      "what happens when a limit is reached (HTTP 402 TRIAL_API_CREDITS_EXHAUSTED for the API/MCP) and what lifts ALL the limits at once (saving a card + starting the paid plan). " +
+      "Call it when the customer asks what the trial includes or before you promise anything about limits, and tell them data.summary (en/he) - never invent other numbers or say 'unlimited'. gambot_create_trial_account returns the same object as trialLimits. " +
+      "Returns { trialDays, cardRequired, limits:[{ key, limit, unit, atLimit, noticeAt? }], apiCredits, liftedBy, notIncluded, summary, agentGuidance }.",
+    inputSchema: {},
+    run: (c) => c.get("/trial-limits"),
+  },
+  {
+    name: "gambot_get_payment_methods_guide",
+    title: "Payment methods guide (Gambot card + Meta payment method)",
+    description:
+      "The exact, short answer to 'where do I add a payment method / do I need a card / why are my templates not sending' (public - works without a token; read live from Gambot, never from memory). " +
+      "There are TWO separate payment methods: (1) GAMBOT - the subscription card: NOT required at the start (free trial, no card), needed to go on after the trial and it lifts the trial limits; can be put on file through the API/MCP (gambot_create_payment_link = hosted page; gambot_add_payment_method = you enter the card the customer gave you; gambot_create_paid_account[_self_serve] = new account, no trial). " +
+      "(2) META - the payment method of the customer's WhatsApp Business account: REQUIRED from the start, without it NO template message is sent (Meta error 131042 / API PAYMENT_METHOD_REQUIRED); it is separate from Meta Ads billing and Meta provides NO API for adding a card (cardholder verification), so ONLY THE CUSTOMER can add it in Meta Business Settings > Billing & Payments - never offer to enter it and never ask for card details for Meta. " +
+      "Returns { summary (en/he - tell the customer this, once, briefly, in their language), gambot { when, whereInApp, viaApiMcp[] }, meta { when, whyNoApi, where, videoUrl (the walkthrough video to give the customer), moreVideos[], symptom, afterAdding }, agentGuidance }. " +
+      "Call it when the customer signs up, asks about cards / payment / billing, or a send fails with 131042 / PAYMENT_METHOD_REQUIRED. gambot_create_trial_account / gambot_get_onboarding_status also carry a short paymentMethods block. Use only the links in it - never invent a video or a step.",
+    inputSchema: {},
+    run: (c) => c.get("/onboarding/payment-methods"),
   },
 
   // ── Analytics & reporting (read-only KPIs; numbers match the in-app dashboard) ────────────────
@@ -3406,7 +3771,9 @@ export const TOOLS: GambotTool[] = [
     description:
       "Register (or update) a WEBHOOK so Gambot POSTs every matching WhatsApp event to your server as it happens. " +
       "Each delivery is a JSON 'envelope': { type, event, types[], organization, receivedAt, meta_obj } where meta_obj is Meta's raw payload, " +
-      "plus request headers X-Gambot-Organization and X-Gambot-Event. Provide the destination `url` (https recommended); optionally an `authHeader` " +
+      "plus request headers X-Gambot-Organization and X-Gambot-Event. " +
+      "INSTAGRAM / MESSENGER DMs arrive at the SAME url as type 'incoming_message' (same `incomingMessage` switch), told apart by a top-level `channel` ('instagram' | 'messenger'; absent = WhatsApp) and a normalized `message` { chatKey, senderId, name, text, messageId, messageType (regular | buttonClick), attachments[{type,url}], pageId, ... } next to Meta's own payload in meta_obj (entry[].messaging[]); " +
+      "answer with gambot_send_social_message using message.chatKey (inside Meta's 24 h window). Do NOT read these events as WhatsApp ones (no meta_obj.entry[].changes). Comments are not forwarded. Provide the destination `url` (https recommended); optionally an `authHeader` " +
       "we send verbatim as the Authorization header on every call, and `events` toggles to choose which event types to receive (all on by default). " +
       "This is the programmatic equivalent of Settings → Event Forwarding, so it also shows up in the console. " +
       "BUSINESS EVENTS (opt-in, off by default): pass `subscribe` (e.g. ['signature.signed','form.submitted','payment.succeeded','invoice.issued','document.submitted']) to ALSO receive those events at the same URL. " +
@@ -3421,7 +3788,7 @@ export const TOOLS: GambotTool[] = [
       authHeader: z.string().optional().describe("Optional value sent verbatim as the Authorization header on every call (e.g. 'Bearer my-secret')."),
       events: z
         .object({
-          incomingMessage: z.boolean().optional().describe("Forward incoming WhatsApp messages (default true)."),
+          incomingMessage: z.boolean().optional().describe("Forward incoming messages (default true): WhatsApp, and Instagram / Messenger DMs (channel field)."),
           messageStatus: z.boolean().optional().describe("Forward message status: sent/delivered/read/failed (default true)."),
           templateStatus: z.boolean().optional().describe("Forward template change/approval updates (default true)."),
           other: z.boolean().optional().describe("Forward every other Meta event (default true): messages sent from the WhatsApp Business app (smb_message_echoes), contact add/rename/remove in the app (smb_app_state_sync), chat-history import (history), account_update, ..."),
@@ -3452,16 +3819,20 @@ export const TOOLS: GambotTool[] = [
     title: "Send a test webhook event",
     description:
       "Fire a synthetic sample 'incoming_message' envelope (flagged test:true) at the registered webhook URL — or at an override `url` passed here — and return the delivery result: { delivered, statusCode, durationMs, responsePreview }. " +
-      "Use this to confirm your endpoint actually receives Gambot's calls. The attempt is recorded in the delivery log.",
+      "Use this to confirm your endpoint actually receives Gambot's calls. Pass channel='instagram' or 'messenger' to receive a sample DM instead (its real shape: channel, message.chatKey, meta_obj.entry[].messaging[]). The attempt is recorded in the delivery log.",
     inputSchema: {
       url: z.string().optional().describe("Optional override URL to test instead of the registered one (lets you test before registering)."),
       authHeader: z.string().optional().describe("Optional Authorization header to send with the override URL test."),
+      channel: z
+        .enum(["instagram", "messenger"])
+        .optional()
+        .describe("Send a sample Instagram / Messenger DM (incoming_message with channel + message.chatKey) instead of the WhatsApp sample."),
       event: z
         .enum(["signature.signed", "document.submitted", "form.submitted", "payment.succeeded", "invoice.issued"])
         .optional()
         .describe("Send a sample of this BUSINESS event (its real payload shape, test:true) instead of the default incoming_message sample."),
     },
-    run: (c, a) => c.post("/webhooks/test", { url: a.url, authHeader: a.authHeader, event: a.event }),
+    run: (c, a) => c.post("/webhooks/test", { url: a.url, authHeader: a.authHeader, event: a.event, channel: a.channel }),
   },
 
   // ── Connections (connected integrations) ────────────────────────────────────
@@ -3841,6 +4212,99 @@ export const TOOLS: GambotTool[] = [
         allowDuplicate: a.allowDuplicate,
       }),
   },
+
+  // ── Meta Ads + Facebook Lead Ads analytics (read-only; scope ads:read) ───────────────────────
+  {
+    name: "gambot_list_meta_ad_accounts",
+    title: "List Meta ad accounts of a Facebook connection",
+    description:
+      "The Meta (Facebook / Instagram) AD ACCOUNTS behind the organization's Facebook Lead Ads connection, with live status (active | unsettled = payment problem | disabled ...), currency and time zone. " +
+      "connectionId comes from gambot_list_facebook_lead_connections (blank ⇒ the first connection that has an ad account). Read-only; no tokens in the result. " +
+      "If there is no connection / the access expired (NO_FACEBOOK_CONNECTION, NO_AD_ACCOUNTS, FACEBOOK_REAUTH_REQUIRED, ADS_NOT_AUTHORIZED) only a person can fix it in the Gambot app: Connections → Facebook Lead Ads.",
+    inputSchema: {
+      connectionId: z.string().optional().describe("Facebook Lead Ads connection id (gambot_list_facebook_lead_connections). Blank ⇒ the first connection with an ad account."),
+    },
+    run: (c, a) => c.get("/ads/meta/accounts", { connectionId: a.connectionId }),
+  },
+  {
+    name: "gambot_list_meta_campaigns",
+    title: "List Meta ad campaigns with spend, leads and cost per lead",
+    description:
+      "META PAID ad campaigns (Facebook / Instagram ads - NOT WhatsApp broadcast campaigns) with status, objective, budget and the period's performance: spend, impressions, clicks, CTR, CPC, leads, cost per lead (costPerLead), biggest spend first, plus totals. " +
+      "Period = from/to (YYYY-MM-DD, Israel time) or days (default 30, max 400). Amounts are in the ad account's currency (see `currency`). `leads` is Meta's own lead-form count - for won deals, revenue and ROAS call gambot_get_ads_roi. " +
+      "Narrow with adAccountId (from gambot_list_meta_ad_accounts) or status. Needs the organization's Facebook Lead Ads connection with ads access (read the error codes in the server instructions).",
+    inputSchema: {
+      connectionId: z.string().optional().describe("Facebook Lead Ads connection id. Blank ⇒ the first connection with an ad account."),
+      adAccountId: z.string().optional().describe("One ad account (gambot_list_meta_ad_accounts). Blank ⇒ all of the connection's accounts (up to 5)."),
+      from: z.string().optional().describe("Period start YYYY-MM-DD (Israel time). Overrides days."),
+      to: z.string().optional().describe("Period end YYYY-MM-DD. Default today."),
+      days: z.number().int().min(1).max(400).optional().describe("How many days back (default 30)."),
+      status: z.enum(["active", "paused", "archived", "all"]).optional().describe("Campaign status filter (default all)."),
+      limit: z.number().int().min(1).max(200).optional().describe("Rows to return, 1-200 (default 50)."),
+    },
+    run: (c, a) =>
+      c.get("/ads/meta/campaigns", {
+        connectionId: a.connectionId,
+        adAccountId: a.adAccountId,
+        from: a.from,
+        to: a.to,
+        days: a.days,
+        status: a.status,
+        limit: a.limit,
+      }),
+  },
+  {
+    name: "gambot_get_meta_ad_insights",
+    title: "Get Meta ad performance (any level, daily, breakdown)",
+    description:
+      "Meta Ads performance rows at level account | campaign | adset | ad (default campaign): spend, impressions, reach, clicks, CTR, CPC, CPM, leads, costPerLead, conversations. " +
+      "daily=true returns one row per day (spend / lead trend; with level=account it is the account's day-by-day totals). breakdown splits the rows: publisher_platform (Facebook vs Instagram vs Audience Network), platform_position, device_platform, age, gender or country. " +
+      "campaignId / adSetId (Meta ids from gambot_list_meta_campaigns / a previous insights call) narrow to one campaign / ad set. Same period rules as gambot_list_meta_campaigns. Use level=ad to find the best / worst ad creatives.",
+    inputSchema: {
+      connectionId: z.string().optional().describe("Facebook Lead Ads connection id. Blank ⇒ the first connection with an ad account."),
+      adAccountId: z.string().optional().describe("One ad account. Blank ⇒ all of the connection's accounts."),
+      level: z.enum(["account", "campaign", "adset", "ad"]).optional().describe("Row level (default campaign)."),
+      campaignId: z.string().optional().describe("Meta campaign id (digits) to narrow to."),
+      adSetId: z.string().optional().describe("Meta ad set id (digits) to narrow to."),
+      from: z.string().optional().describe("Period start YYYY-MM-DD (Israel time). Overrides days."),
+      to: z.string().optional().describe("Period end YYYY-MM-DD. Default today."),
+      days: z.number().int().min(1).max(400).optional().describe("How many days back (default 30)."),
+      daily: z.boolean().optional().describe("true ⇒ one row per day (field `date`)."),
+      breakdown: z
+        .enum(["publisher_platform", "platform_position", "device_platform", "age", "gender", "country"])
+        .optional()
+        .describe("Split rows by this dimension."),
+      limit: z.number().int().min(1).max(500).optional().describe("Rows to return, 1-500 (default 100)."),
+    },
+    run: (c, a) =>
+      c.get("/ads/meta/insights", {
+        connectionId: a.connectionId,
+        adAccountId: a.adAccountId,
+        level: a.level,
+        campaignId: a.campaignId,
+        adSetId: a.adSetId,
+        from: a.from,
+        to: a.to,
+        days: a.days,
+        daily: a.daily,
+        breakdown: a.breakdown,
+        limit: a.limit,
+      }),
+  },
+  {
+    name: "gambot_get_ads_roi",
+    title: "Get marketing ROI / ROAS from the CRM (leads → won → revenue vs ad spend)",
+    description:
+      "Marketing ROI from Gambot's CRM: leads created in the last N days (default 30, max 365), how many got a quote / were won / lost, the revenue, and - for rows whose leads carry a Meta ad id - spend, cost per lead (cpl) and ROAS (= revenue / spend), " +
+      "per channel, campaign, ad and lead form (same numbers as Reports → marketing). Row labels are Hebrew as in the app. Returns no personal data - to see the people behind a row use gambot_list_leads. " +
+      "ROAS / spend exist only where hasSpend=true; a row without spend says nothing about cost. The lead / revenue side works even with no Facebook connection; spend needs the Facebook Lead Ads connection with ads access. " +
+      "Use it together with gambot_list_meta_campaigns (Meta's own spend / leads) to judge which campaigns pay off.",
+    inputSchema: {
+      days: z.number().int().min(1).max(365).optional().describe("How many days back (default 30)."),
+      top: z.number().int().min(1).max(50).optional().describe("Rows per list (channels / campaigns / ads / forms), 1-50 (default 15)."),
+    },
+    run: (c, a) => c.get("/ads/roi", { days: a.days, top: a.top }),
+  },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -3925,7 +4389,9 @@ export const PUBLIC_ONBOARDING_TOOLS: GambotTool[] = [
       "BUYING a number/SIM from Gambot is NOT possible on a trial (it is prepaid, no trial) and is rejected with sim_requires_paid - use gambot_create_paid_account_self_serve instead. " +
       "GLOBAL: send companyInfo.timezone (IANA) and companyInfo.country (ISO-3166 alpha-2). " +
       COMPANY_URL_HINT +
-      "Returns wabaConnectUrl (browser page for Meta Embedded Signup — it cannot run in the agent), paymentUrl (hosted card page) and statusUrl. " +
+      TRIAL_LIMITS_HINT +
+      PAYMENT_METHODS_HINT +
+      "Returns wabaConnectUrl (browser page for Meta Embedded Signup — it cannot run in the agent), paymentUrl (hosted card page), statusUrl, trialLimits and paymentMethods. " +
       "After creating, tell the customer to open wabaConnectUrl to connect WhatsApp, then poll gambot_get_onboarding_status.",
     inputSchema: {
       ..._byName["gambot_create_trial_account"].inputSchema,
@@ -3957,6 +4423,7 @@ export const PUBLIC_ONBOARDING_TOOLS: GambotTool[] = [
       "If the charge fails nothing is created and the number is released. Buying a number requires a VERIFIED verificationId: first run gambot_send_onboarding_verification then gambot_verify_onboarding_code and pass it here. " +
       "Prices are fixed by Gambot (the plan/payEach/currency you send only select the tier); never promise a trial or a free SIM. " +
       "companyInfo.companyName + companyInfo.companyIdNumber (ח.פ/ת.ז) are required; send companyInfo.timezone and companyInfo.country. " +
+      "This card is the GAMBOT subscription card only - the customer STILL has to add the separate Meta payment method for the WhatsApp account (required before any template is sent; no API for it). " + PAYMENT_METHODS_HINT +
       COMPANY_URL_HINT +
       "Returns wabaConnectUrl (open in a browser to connect WhatsApp) and statusUrl - then poll gambot_get_onboarding_status.",
     inputSchema: {
@@ -3979,4 +4446,6 @@ export const PUBLIC_ONBOARDING_TOOLS: GambotTool[] = [
   _byName["gambot_create_payment_link"],
   _byName["gambot_get_waba_connect_link"],
   _byName["gambot_get_onboarding_status"],
+  _byName["gambot_get_trial_limits"],
+  _byName["gambot_get_payment_methods_guide"],
 ];

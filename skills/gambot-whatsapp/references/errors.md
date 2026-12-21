@@ -36,12 +36,18 @@
 | `RESOURCE_NOT_FOUND` | 404 | Unknown id | List the resource; do not invent ids. |
 | `ORGANIZATION_NOT_FOUND` | 404 | Organization does not exist | Create the account first. Never invent a name. |
 | `CONVERSATION_WINDOW_CLOSED` | 409 | Free text outside 24h | Send an approved template. Do not retry text. |
+| `SOCIAL_WINDOW_CLOSED` | 409 | Instagram / Messenger DM outside the 24h window | Do not retry; there are no DM templates. The customer has to write again (a team member can still answer from the Gambot inbox for up to 7 days). |
+| `ACCOUNT_NOT_CONNECTED` | 409 | The Page / Instagram account of the chat is no longer connected | A person reconnects it: Gambot app → Settings → Connections. `gambot_list_social_accounts` shows `needsReauth`. |
+| `NO_FACEBOOK_CONNECTION` | 404 | Meta Ads tools: the organization has no Facebook Lead Ads connection | Only a person can connect it: Gambot app → Connections → Facebook Lead Ads (tick the ad account and the ads permission). Do not retry. `gambot_get_ads_roi` still returns the CRM side. |
+| `NO_AD_ACCOUNTS` / `FACEBOOK_REAUTH_REQUIRED` / `ADS_NOT_AUTHORIZED` | 409 | The connection has no ad account, its access expired, or it lacks ads permission | A person reconnects it in the app and approves ad access. Do not retry. |
+| `META_RATE_LIMITED` | 429 | Meta is limiting ad reads | Wait a few minutes; do not loop (answers are cached ~2 min). |
 | `CONFIRMATION_REQUIRED` | 409 | Free-text broadcast would skip closed-window contacts | Show `data.closedWindowCount`; use a template or get explicit confirmation. |
 | `TEMPLATE_NOT_FOUND` | 502 | Template id/name unknown | `gambot_list_templates`. |
 | `TEMPLATE_NOT_APPROVED` | 502 | Pending/rejected | Use an approved template or wait. |
 | `MISSING_TEMPLATE_VARIABLES` | 502 | Variables missing/mismatched | `gambot_get_template_variables`; ask the user; resend. |
 | `SEND_FAILED` | 502 | WhatsApp-side failure | `gambot_get_message_status` for the reason before retrying. |
-| `PAYMENT_METHOD_REQUIRED` | 402 | No payment method on the Meta WhatsApp account | Human adds one in Meta Business Settings → Billing (separate from Ads billing). |
+| `PAYMENT_METHOD_REQUIRED` | 402 | No payment method on the Meta WhatsApp account | Human adds one in Meta Business Settings → Billing & Payments (separate from Ads billing and from the Gambot card). No API exists for it - give the video from `gambot_get_payment_methods_guide`. |
+| `TRIAL_API_CREDITS_EXHAUSTED` | 402 | The free trial's API/MCP credit allowance is used up (credits count messages only) | Do not retry. Tell the customer, give `data.paymentUrl`; saving a card starts the paid plan (first charge tomorrow). Numbers and counting rule: `gambot_get_trial_limits`. |
 | `RATE_LIMITED` | 429 | Too many requests | Back off; do not loop. |
 | `MESSAGING_LIMIT_EXCEEDED` | 4xx | Audience exceeds Meta's daily tier | Split across days (`data.messagingLimit`). |
 | `NETWORK_ERROR` (MCP) | – | API unreachable | Retry once after a short wait; then tell the user. |

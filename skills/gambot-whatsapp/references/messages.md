@@ -59,3 +59,25 @@ Do not loop single sends. Use campaigns (`gambot_send_campaign`, `gambot_send_ca
 ## Reading what customers sent
 
 `GET /conversations/{phone}/messages` (MCP: `gambot_get_conversation_messages`) or receive them live via webhook.
+
+## Instagram and Facebook Messenger DMs
+
+Direct messages only (comments are not available through the API). These chats have no phone number: each is identified by a `chatKey` (`ms_ig_…` = Instagram, `ms_fb_…` = Messenger). Do **not** use `send-text`, the window check or templates for them.
+
+```
+Is a Page / Instagram account connected?   GET /social/accounts              (MCP: gambot_list_social_accounts)
+   └─ empty → only a person can connect it: Gambot app → Settings → Connections (Premium plan and above)
+Who wrote?                                 GET /social/conversations         (MCP: gambot_list_social_conversations)
+Read the thread (+ is it still open?)      GET /social/conversations/{chatKey}/messages   (MCP: gambot_get_social_messages)
+Answer                                     POST /social/messages/send-text   (MCP: gambot_send_social_message)
+```
+
+```json
+{ "chatKey": "ms_ig_1234567890123456", "text": "Sure, 10:00 works." }
+```
+
+- **Reply-only.** You can only answer someone who messaged the business first. You cannot start a DM with a stranger.
+- **24-hour window.** Meta allows an automated send only within 24 hours of the customer's last message. The first page of `GET …/messages` returns `window` (`open`, `canSendFreeText`, `lastCustomerMessageAt`, `expiresAt`). Closed → `409 SOCIAL_WINDOW_CLOSED`: do not retry and do not look for a template (DMs have none); the customer has to write again. A team member can still answer from the Gambot inbox for up to 7 days.
+- **No templates, text only, up to 1000 characters.**
+- **Delivery.** `send-text` returns `deliveryConfirmed:false` (accepted by Meta). The message's `status` (`sent` → `delivered` → `read`) is in `GET …/messages`.
+- **Live.** Register a webhook: each incoming DM arrives as `incoming_message` with a top-level `channel` (`instagram` | `messenger`) and `message.chatKey` → [webhooks.md](webhooks.md). Answer it with `send-text`.

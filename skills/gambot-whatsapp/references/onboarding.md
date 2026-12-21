@@ -36,10 +36,12 @@ The response contains:
 - `wabaConnectUrl` — the Meta Embedded Signup page (browser step)
 - `paymentUrl` — optional hosted page to add a card (card data is never handled by the agent)
 - `statusUrl` — public status endpoint
+- `trialLimits` — what the free trial includes (the same object `gambot_get_trial_limits` / `GET /trial-limits` returns, public, also readable before you create the account). Tell the customer `trialLimits.summary` once, briefly, in their language. The limits cover the whole trial (not monthly) and saving a card + starting the paid plan lifts all of them at once; API/MCP credits are counted by **messages only**. Use only those numbers — never invent others or promise "unlimited".
+- `paymentMethods` — the two separate payment methods (Gambot and Meta) in short, with the Meta walkthrough video; see the Billing note below.
 
 Before creating, you may call `gambot_check_organization` to avoid duplicates.
 
-REST equivalents (public, no auth): `POST /onboarding/create-trial-self-serve` (rate-limited per IP), `GET /onboarding/status?organization=…`, `GET /waba/connect-link?organization=…`.
+REST equivalents (public, no auth): `POST /onboarding/create-trial-self-serve` (rate-limited per IP), `GET /onboarding/status?organization=…`, `GET /waba/connect-link?organization=…`, `GET /trial-limits`, `GET /onboarding/payment-methods`.
 
 ## Status values
 
@@ -89,4 +91,13 @@ If you know how the user found Gambot (for example "Claude Code", "Cursor"), pas
 
 ## Billing note
 
-WhatsApp Business API usage is billed through a payment method on the Meta WhatsApp Business account. It is separate from Meta Ads billing. If sends fail with `PAYMENT_METHOD_REQUIRED`, the human adds one in Meta Business Settings → Billing.
+A Gambot customer has **two separate payment methods**. Tell the customer **both**, once and briefly, in their language (`paymentMethods.summary` in the create/status responses, or `gambot_get_payment_methods_guide` / `GET /onboarding/payment-methods` - public, works before the account exists):
+
+| | Gambot (the subscription) | Meta (the WhatsApp Business account) |
+|---|---|---|
+| Required at the start? | **No** - the free trial needs no card; needed to go on after the trial (and it lifts the trial limits) | **Yes** - without it no template message is sent (Meta error 131042 / `PAYMENT_METHOD_REQUIRED`) |
+| Where | The hosted page `paymentUrl`, or in the app: Settings → plan settings | Meta Business Settings → Billing & Payments (separate from Meta Ads billing) |
+| Through the API/MCP? | **Yes** - `gambot_create_payment_link` (hosted page, the customer types the card) or `gambot_add_payment_method` (a card the customer gave you for exactly this) | **No** - Meta has no API for adding a card (cardholder verification); only the customer can add it |
+| Video | none yet | `paymentMethods.metaVideoUrl` (give it to the customer) |
+
+Never ask for card details for Meta, never repeat, log or store a card number / CVV, and never say "fully set up" because `cardOnFile` is true: it only covers the Gambot card.

@@ -27,6 +27,7 @@ import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelconte
 import { GambotClient } from "./client.js";
 import { createGambotMcpServer, SERVER_VERSION } from "./server.js";
 import { TOOLS } from "./tools.js";
+import { recordEvent, metricsSnapshot } from "./metrics.js";
 import {
   GambotOAuthProvider,
   completeAuthorization,
@@ -115,15 +116,32 @@ app.post("/authorize/submit", async (req: Request, res: Response) => {
   }
   const result = await completeAuthorization(fields, String(body.gambot_token ?? ""), API_BASE);
   if ("error" in result) {
+    recordEvent("oauth_consent_failed");
     res.status(401).type("html").send(renderConsentPage(fields as unknown as Record<string, string>, result.error));
     return;
   }
+  recordEvent("oauth_consent_ok");
   res.redirect(302, result.redirect);
 });
 
 // Liveness/readiness probe (Azure health check, uptime monitors, etc.).
 app.get("/health", (_req, res) => {
   res.json({ ok: true, service: "gambot-mcp", version: SERVER_VERSION, tools: TOOLS.length, sessions: transports.size });
+});
+
+// Operational counters (per tool: calls / errors / latency / error codes; onboarding + OAuth events). OFF unless GAMBOT_METRICS_TOKEN is set; then it needs
+// `Authorization: Bearer <that token>`. Aggregates only - no arguments, organization ids or user data. Per instance, since process start (see metrics.ts).
+app.get("/metrics", (req, res) => {
+  const expected = process.env.GAMBOT_METRICS_TOKEN;
+  if (!expected) {
+    res.status(404).json({ error: "not_found" });
+    return;
+  }
+  if (extractBearer(req) !== expected) {
+    res.status(401).json({ error: "unauthorized" });
+    return;
+  }
+  res.json({ service: "gambot-mcp", version: SERVER_VERSION, sessions: transports.size, ...metricsSnapshot() });
 });
 
 // Machine-readable index of this server for agents/humans that open the root URL.
@@ -171,6 +189,7 @@ const makeMcpPostHandler = (onboarding: boolean) => async (req: Request, res: Re
   // HTTP 404 here: that is the signal that makes the client start a NEW session by itself. A 400 left clients stuck
   // on the dead id ("missing or invalid mcp-session-id") until the user reconnected by hand.
   if (sessionId) {
+    recordEvent("session_not_found");
     jsonRpcError(res, 404, -32001, "Session not found (the server was restarted). Start a new session with an initialize request.");
     return;
   }
@@ -179,9 +198,11 @@ const makeMcpPostHandler = (onboarding: boolean) => async (req: Request, res: Re
   if (!sessionId && isInitializeRequest(req.body)) {
     const gambotToken = onboarding ? undefined : resolveGambotToken(req);
     if (!onboarding && !gambotToken) {
+      recordEvent("mcp_initialize_unauthorized");
       unauthorized(res, "Authentication required. Connect with OAuth or send Authorization: Bearer gmbt_…");
       return;
     }
+    recordEvent(onboarding ? "onboarding_initialize" : "mcp_initialize");
 
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),

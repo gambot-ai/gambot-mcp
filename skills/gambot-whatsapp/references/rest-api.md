@@ -27,6 +27,14 @@ Error (branch on `code`, not on prose):
 | `GET /messages/{messageId}/status?phone=` | `conversations:read` | Delivery status: sent / delivered / read / failed |
 | `GET /conversations/{phone}/window` | `conversations:read` | Is the 24-hour window open? Returns `windowOpen`, `canSendFreeText`, `requiresTemplate`, `recommendation` |
 | `GET /conversations/{phone}/messages` | `conversations:read` | Message history for a contact (media messages carry `mediaId` + an authenticated `mediaUrl`) |
+| `GET /social/accounts` | `conversations:read` | Connected Facebook Pages / Instagram accounts for DMs (no tokens). Empty = a person must connect one in the app |
+| `GET /social/conversations?platform=` | `conversations:read` | Messenger / Instagram DM conversations; each has a `chatKey` (`ms_ig_…` / `ms_fb_…`) instead of a phone |
+| `GET /social/conversations/{chatKey}/messages` | `conversations:read` | DM history (newest first); the first page also returns `window` (24h) |
+| `POST /social/messages/send-text` | `messages:send` | Answer a DM: `{ "chatKey", "text" ≤1000 }`. Only within 24h of the customer's last message, else `409 social_window_closed` (no templates exist for DMs) |
+| `GET /ads/meta/accounts?connectionId=` | `ads:read` | Ad accounts of a Facebook Lead Ads connection (`connectionId` from `GET /leadforms/connections`; blank = first with an ad account): live `status` (`unsettled` = payment problem), `currency`, `timezone`. No tokens |
+| `GET /ads/meta/campaigns?connectionId&adAccountId&from&to&days&status&limit` | `ads:read` | **Meta paid** campaigns (not WhatsApp broadcasts) with status, objective, budget and the period's `spend`, `impressions`, `clicks`, `ctr`, `cpc`, `leads`, `costPerLead`, biggest spend first + `totals` and `currency`. `days` default 30 (max 400) |
+| `GET /ads/meta/insights?level&campaignId&adSetId&daily&breakdown&…` | `ads:read` | Same metrics at `account` / `campaign` / `adset` / `ad` level; `daily=true` = one row per day; `breakdown` = `publisher_platform` (Facebook vs Instagram) / `platform_position` / `device_platform` / `age` / `gender` / `country` |
+| `GET /ads/roi?days&top` | `ads:read` | CRM marketing ROI: leads → quoted → won → `revenue` and, where leads carry a Meta ad id, `spend` / `cpl` / `roas` (= revenue ÷ spend) per channel, campaign, ad and form. Hebrew labels, no personal data. ROAS exists only where `hasSpend=true` |
 | `GET /media/{mediaId}` | `conversations:read` | **CHAT media** (not the library): download a message's media. `?format=redirect` (default, 302 to a 15-min signed link) · `json` (`{ url, expiresAt }`) · `stream` (bytes); `ttlMinutes` 1–1440 |
 | `GET /media/meta/{metaMediaId}?from=` | `conversations:read` | **CHAT media** (not the library): download an inbound WhatsApp media item by the `metaMediaId` from the webhook `media[]` (same `format` options). Fetched from WhatsApp on demand if not stored yet |
 | `POST /library/files` | `library:write` | **MEDIA LIBRARY** (files you store on purpose, online storage — not chat media): upload JSON `{ text \| contentBase64 \| url, fileName?, contentType?, folderId?, ttlHours? }` or multipart `file`. Returns `permanentUrl` (never expires) and, with `ttlHours` 1–168, an expiring `url` + `expiresAt` |
@@ -47,7 +55,7 @@ Error (branch on `code`, not on prose):
 
 The API also covers contacts, leads, customers, cases, tasks, notes, campaigns, bots and analytics; see the full reference.
 
-Public (no auth) onboarding endpoints: `POST /onboarding/create-trial-self-serve`, `GET /onboarding/status`, `GET /waba/connect-link`. See [onboarding.md](onboarding.md).
+Public (no auth) onboarding endpoints: `POST /onboarding/create-trial-self-serve`, `GET /onboarding/status`, `GET /waba/connect-link`, `GET /trial-limits` (what the free trial includes), `GET /onboarding/payment-methods` (the Gambot and Meta payment methods, where to add each, video). See [onboarding.md](onboarding.md).
 
 ## Conventions
 

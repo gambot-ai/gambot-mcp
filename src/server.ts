@@ -1,9 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { GambotClient, GambotApiError } from "./client.js";
 import { TOOLS, PUBLIC_ONBOARDING_TOOLS } from "./tools.js";
+import { recordToolCall } from "./metrics.js";
 
 /** Keep in sync with package.json (checked by test/recovery.test.js). */
-export const SERVER_VERSION = "1.18.0";
+export const SERVER_VERSION = "1.19.0";
 
 /**
  * Build an MCP server instance wired to a specific {@link GambotClient}.
@@ -29,7 +30,23 @@ MESSAGING ONE PERSON (single recipient):
   • window OPEN  → gambot_send_text (free text) or a template.
   • window CLOSED → you MUST use gambot_send_template (free text is rejected with 409 'conversation_closed'; do not retry it).
 - Resolve a template name → id with gambot_list_templates; see its variables with gambot_get_template_variables.
+- CREATING A TEMPLATE (gambot_create_template): SERVICE FIRST. Nobody can know in advance how Meta will classify a template (it decides by content, at approval or later, and re-labels ~4 in 10 'service' templates as MARKETING). So unless the message is clearly promotional (offer, discount, win-back, invitation), write it around the customer's own request / order / appointment / document / payment and create it as category UTILITY: if Meta approves it as service it is cheaper and not subject to the marketing limit (errors 131049 / 130472); if Meta re-labels it, it simply continues as marketing. Never dress a promotion up as service text. After creating, check the real category with gambot_get_template ('category', 'categoryUpdatedByMeta') and tell the user what Meta decided. Rules and examples: gambot_template_category_guide.
 - NEVER loop gambot_send_text / gambot_send_template to reach many people — use a broadcast (below).
+
+INSTAGRAM + FACEBOOK MESSENGER DMs (direct messages; comments are NOT available through the API):
+- These chats have NO phone number: each one is a chatKey (ms_ig_… = Instagram, ms_fb_… = Messenger). Never use gambot_send_text / gambot_check_window / gambot_send_template for them.
+- Start with gambot_list_social_accounts: empty = nothing connected, and only a PERSON can connect it in the Gambot app (Settings → Connections, Premium plan and above). needsReauth=true = the connection expired, a person must reconnect.
+- READ: gambot_list_social_conversations (who wrote) → gambot_get_social_messages (the thread). It also returns \`window\`: Meta lets an automated sender answer only within 24 HOURS of the customer's last message.
+- SEND: gambot_send_social_message (chatKey + text, max 1000 characters) - ONLY to answer someone who messaged the business. You cannot start a DM with a stranger and there are no templates in Messenger / Instagram. Window closed = 409 SOCIAL_WINDOW_CLOSED: do not retry, the customer has to write again (a team member can still answer from the Gambot inbox for up to 7 days). 'Sent' means accepted by Meta; the message's status (sent → delivered → read) is in gambot_get_social_messages.
+- RECEIVE: a registered webhook (gambot_register_webhook) gets each incoming DM as 'incoming_message' with a top-level \`channel\` ('instagram' | 'messenger') and \`message.chatKey\`; answer it with gambot_send_social_message. Events without \`channel\` are WhatsApp.
+- gambot_list_conversations also lists these chats (channel field) but its \`phone\` is then a chatKey - use the social tools.
+
+META ADS + FACEBOOK LEAD ADS ANALYTICS (read-only; needs the organization's Facebook Lead Ads connection WITH the ads permission - only a person can connect it in the Gambot app: Connections → Facebook Lead Ads):
+- These are Meta PAID ad campaigns (Facebook / Instagram ads) - NOT the WhatsApp broadcast campaigns (gambot_list_campaigns / gambot_create_campaign).
+- Flow: gambot_list_facebook_lead_connections → connectionId (blank = the first connection that has an ad account) → gambot_list_meta_ad_accounts (status 'unsettled' = a payment problem on the ad account) → gambot_list_meta_campaigns (spend, clicks, leads, cost per lead, status, budget) or gambot_get_meta_ad_insights (level account|campaign|adset|ad, daily=true for a trend, breakdown=publisher_platform for Facebook vs Instagram) → gambot_get_ads_roi (the CRM side: leads → quotes → won → revenue, and spend / CPL / ROAS per channel, campaign, ad and form).
+- Reading the numbers: Meta's 'leads' = lead-form submissions, in the ad account's currency; gambot_get_ads_roi counts Gambot's own leads created in the period, so the two lead counts can differ - say which one you quote. ROAS = revenue / spend and exists ONLY for rows with spend (hasSpend=true: leads that carry a Meta ad id); a row without spend says nothing about cost - never call it free. 'revenue' = accepted / paid quotes (or the value of a lead in a won stage): compare cost per lead with the win rate (conv) and revenue per won lead before telling anyone to scale or stop a campaign - a cheap lead that never closes is not cheap. Always state the period and currency.
+- Errors: NO_FACEBOOK_CONNECTION / NO_AD_ACCOUNTS / FACEBOOK_REAUTH_REQUIRED / ADS_NOT_AUTHORIZED can only be fixed by a person in the app - tell the user, do not retry; META_RATE_LIMITED = wait. Results are cached ~2 minutes. The API key must carry the ads:read scope (a key with no explicit scope list has it).
+- To see the people behind a campaign use gambot_list_leads (each lead carries its ad attribution), never the ads tools - they return no personal data.
 
 BROADCASTS — pick the right path (this mirrors the Gambot web app):
 1) Immediate send to a TAG / LIST / CRM-SEGMENT / explicit phone list  → gambot_send_campaign  ("run to a group": ad-hoc, NOT saved).
@@ -244,7 +261,7 @@ BUILDING BOTS & AUTOMATIONS (creating or upgrading chat bots):
      "אישי - לא עסקי" / "Personal - Not Business", hands the chat to the owner and sends nothing. You can tag a contact yourself with gambot_update_contact_tags (add/remove that exact tag; remove it and the AI answers again). The trigger of the agent must carry the exclusion
      condition { field:"contactGroup", operator:"not equals", value: JSON string of ["אישי - לא עסקי","Personal - Not Business"] } in EACH door - a new account's agent has it; an older agent without it needs it added (gambot_get_bot -> add the condition to each condition group of Step_1 -> gambot_update_bot).
      To let the agent answer personal contacts as well, remove that condition from the trigger. To EXEMPT SPECIFIC NUMBERS (e.g. the owner tests the agent from a partner's / relative's / friend's phone and the AI would recognise a private chat and stay silent): set
-     personalChatsTestNumbers (array of phone numbers, any format) with gambot_update_ai_action(set:{ personalChatsTestNumbers:["0523456866"] }) (UI: "🧪 מספרים לבדיקות (חריג)", under the switch) - a listed number is never treated as private by the AI; it does NOT remove a tag already on the contact (remove it with gambot_update_contact_tags). Related switch: stopOnBot=true (UI "🤖 הפסק לענות כשהצד השני הוא בוט") makes it silent when the other side is itself a bot/auto-responder.
+     personalChatsTestNumbers (array of phone numbers, any format) with gambot_update_ai_action(set:{ personalChatsTestNumbers:["0523456866"] }) (UI: "🧪 מספרים לבדיקות (חריג)", under the switch) - a listed number is never treated as private by the AI; it does NOT remove a tag already on the contact (remove it with gambot_update_contact_tags). Related switch: stopOnBot=true (UI "🔁 הפסק לענות כשהשיחה הולכת במעגלים") is a rare last-resort guard: the AI decides per message whether the conversation is just grinding water and going nowhere (bot-to-bot, or a person repeating the same thing dozens of times) and skips that one message; while anything is moving, or in doubt, the agent answers.
      Set both with gambot_update_ai_action(set:{ ignorePersonalChats:true, stopOnBot:true }). Neither is a separate botomation.
    - WHAT A NEW ACCOUNT'S AGENT ALREADY HAS (read each with gambot_get_ai_action tab=..., change with gambot_update_ai_action; none needs the agent off). Everything is built from the WEBSITE given at signup, so the real business site matters most.
      HAND-OFF (tab completion): the team is every non-disabled user of the account with an email (transferOwnership + emailNotification true), escalationRoutingMode "round_robin", handoffNotifyChannels ["email","push"], and a policy (escalationBehaviorPrompt) that hands off ONLY when the customer insists on a human after the agent tried,
@@ -255,7 +272,7 @@ BUILDING BOTS & AUTOMATIONS (creating or upgrading chat bots):
      CALENDAR (tab calendar): off until the owner connects Google / Microsoft in the app (Settings -> Connections - OAuth, not possible by API); then connectionId = that connection's id (gambot_list_connections) + enableSchedulingFeatures:true (+ timezone in the setup tab); the agent can then check availability and create / cancel / reschedule events. Empty connectionId = no calendar. Tuning: calendarLookAheadDays, minBookingNoticeMinutes, appointmentSchedulingInstructions, maxActiveAppointments, sendCustomerCalendarInvite, calendarRoutes, reminders (enableWhatsAppReminder ...).
      EXTERNAL SYSTEMS (tab apis): aiHttpTools [{ id, toolName, description, baseUrl | connectorId, method, pathTemplate, queryTemplate, bodyTemplate, parameters, authType (none|bearer|header|apikey), allowedHosts, timeoutSeconds, allowWrite | readOnly }] (DELETE blocked, allowed hosts only, private addresses refused) and apiAgent { enabled, specUrl, operations }. Never put a secret in botInstructions.
      SCAN SOURCES (tab scraping): scrapeSources [{ id, url, when (cached | scheduled | on_message), refreshHours, whenToUse, whatToSearch, howToUse, readMode (exact | summary), crawlSubPages }] = live pages the agent reads while answering; the signup site knowledge itself sits in the Gambot AI brain (no MCP tool re-crawls the whole site).
-     SYSTEM DATA (tab database): ON by default - dbAccessEnabled + dbAccessTables (Contacts, Tasks, Messages, Timeline, Orders, Leads, Cases, Quotes, Invoices, PhoneCalls, Inventory) = read-only data about the contact it is talking to; dbQueryInstructions; enableUsersQuery (team members, off).
+     SYSTEM DATA (tab database): ON by default - dbAccessEnabled + dbAccessTables (Contacts, Tasks, Messages, Timeline, Orders, Leads, Cases, Quotes, Invoices, PhoneCalls, Inventory; plus OFF-by-default extras Customers, Emails, Calendar, Payments = the customer account, e-mails, meetings and payments of that contact) = read-only data about the contact it is talking to; dbQueryInstructions; enableUsersQuery (team members, off).
      QUESTIONNAIRE (tab questionnaire, off by default): questionnaireEnabled, questionnaireMode (natural | sequential), questionnaireGateUntilComplete, scanHistoryForAnswers, questionnaireQuestions [{ id, questionText, answerType (text|yesno|number|choice|date|email|phone|rating|fixed), required, options, outputName, whenToAsk }] - answers are {{Step_N_<outputName>}}.
      IMAGES & VOICE (tab media): ON by default - the agent reads customer images and transcribes voice notes (enableMediaProcessing, mediaTypeHandling image/audio "process", document/contacts "default_message", video "ignore", agentSupportedIncomingTypes text/image/audio); never remove these keys or customers get "cannot process this file" and a hand-off.
      AUTOMATIC FOLLOW-UP (tab proactive, UI "🔔 מעקב אחרי לקוחות" / "פולואפ אוטומטי של Gambot AI"): (1) proactive sequence enableProActive (off) + proActiveSteps [{ afterMinutes, contentMode ai|hardcoded|template, message, aiPrompt }] + proActiveInstructions / proActiveAudiencePrompt / hours; (2) conversation reminder whatsAppReminder* (stored on new agents: one AI-written reminder ~60 min after the agent's last message, relevance guard; 0 in whatsAppReminderMaxPerSession = off).
@@ -332,11 +349,20 @@ PAYMENT / CLEARING LINKS (סליקה) - charging the organization's OWN customer
 - If clearing is NOT configured the call fails with clearing_not_configured: tell the user a human must set up a provider in Settings -> Clearing - do not invent a link.
 - Do NOT confuse with gambot_create_payment_link / gambot_add_payment_method: those are the onboarding flow for a NEW Gambot customer's own subscription card.
 
+PAYMENT METHODS OF THE CUSTOMER'S OWN ACCOUNT - there are TWO, separate (call gambot_get_payment_methods_guide for the exact short explanation, where to add each and the video):
+- GAMBOT (the subscription card): NOT required at the start - the free trial needs no card; needed to go on after the trial and it lifts the trial limits. Can be put on file through the API/MCP: gambot_create_payment_link (hosted page, the customer types the card) or gambot_add_payment_method (only when the customer gave you the card for exactly this and approved it; on a TRIAL account it starts the paid plan - say so first). Never repeat, log or store a card number / CVV.
+- META (the WhatsApp Business account's payment method): REQUIRED from the start - without it NO template message is sent (Meta error 131042 / PAYMENT_METHOD_REQUIRED). Meta offers NO API for adding a card (cardholder verification): only the customer can add it, in Meta Business Settings > Billing & Payments. Never offer to enter it and never ask for card details for Meta - give the walkthrough video from the guide.
+- At signup and whenever a customer asks about cards or why templates do not send, tell the customer BOTH, once and briefly in their language.
+
 CUSTOMERS (לקוחות) - a customer is a company or a private person that already BOUGHT. It is a different record from a contact (a WhatsApp number) and from a lead (an open deal):
 - Read: gambot_list_customers (search by name / email / tax id / phone, filter status + type), gambot_get_customer (with its timeline), gambot_get_customer_overview (360: contacts, leads, quotes, cases, invoices, orders, tasks + totals - use it for "how much did X buy / what is open with X").
 - Create: if the person is already a contact or a lead, use gambot_convert_contact_to_customer / gambot_convert_lead_to_customer (keeps the links and reuses an existing customer with the same tax id / phone / email); otherwise gambot_create_customer (name required).
 - DUPLICATES: gambot_create_customer / gambot_update_customer refuse a taxId / phone / email that another customer already has with DUPLICATE_CUSTOMER and data.customerId - show that customer and update it instead; allowDuplicate=true only when the user explicitly asks for another record.
 - Contacts of a customer: gambot_list_customer_contacts, gambot_link_customer_contact, gambot_unlink_customer_contact. gambot_delete_customer only detaches contacts / records (never deletes them) - confirm with the user first.
+- ONE record of a customer: gambot_link_customer_record / gambot_unlink_customer_record (recordType lead | quote | case | invoice | order + recordId). Notes: gambot_add_customer_note (timeline). Tasks: gambot_create_customer_task. More about a customer (e-sign documents, meetings, payments, forms): gambot_get_customer_linked_items.
+- Statuses: the organization may define its own customer statuses - read them with gambot_get_customer_settings (also the customFields ids) before writing a status or customFields; gambot_update_customer_settings replaces the whole status list (send all of it back) and the "create a customer when a lead is won" switch. gambot_get_customers_summary = counts per status + top tags, instead of paging the list.
+- Bulk: gambot_import_customers (up to 200 rows per call, duplicateStrategy skip | update | create_new; matches by tax id, then phone, then email).
+- Files of a customer: gambot_list_customer_files, gambot_upload_customer_file (prefer a public url), gambot_create_customer_folder / gambot_update_customer_folder / gambot_delete_customer_folder, gambot_move_customer_files, gambot_delete_customer_files (permanent - confirm first).
 
 TWO KINDS OF "MEDIA" - never mix them up:
 - CHAT MEDIA = files that came in/out through WhatsApp conversations (customer photos, voice notes, documents). Read-only: gambot_get_media_url
@@ -380,6 +406,8 @@ FLOW (follow in order):
 3) The create response returns wabaConnectUrl, paymentUrl and statusUrl:
    • wabaConnectUrl → give it to the customer and tell them to OPEN IT IN A BROWSER to connect WhatsApp (Meta "Embedded Signup" popup). This step CANNOT happen inside the chat/agent — it must run in the browser.
    • paymentUrl → optional: a secure hosted page to add a card on file (recommended so the account stays active after the trial). Card data is never handled here.
+   • paymentMethods → there are TWO separate payment methods and you must tell the customer BOTH, once and briefly in their language (paymentMethods.summary, en/he): (1) Gambot - NOT required at the start, the free trial needs no card; needed to go on after the trial. (2) Meta (the WhatsApp Business account) - REQUIRED from the start: without it no template message is sent. Only the customer can add the Meta one (Meta has no API for cards) - give them paymentMethods.metaVideoUrl (walkthrough video) and never offer to enter a card at Meta or ask for card details for it. More detail: gambot_get_payment_methods_guide (callable any time, also before creating the account).
+   • trialLimits → what the free trial includes (the same object gambot_get_trial_limits returns - you can call it BEFORE creating the account when the customer asks): tell the customer trialLimits.summary once, briefly, in their language. The limits cover the whole trial (not monthly) and saving a card + starting the paid plan lifts all of them; API/MCP credits are counted by MESSAGES only. Use only those numbers - never invent others or promise "unlimited".
 4) gambot_get_onboarding_status — POLL this (by organization) until status becomes "connected". Report wabaConnected / cardOnFile / nextStep to the customer, and ALSO the AI bot: aiBot.state (on | off | building | not_built) with aiBot.note. "building" = the website scan is still running, poll again in a few minutes. "off" or "not_built" = the AI bot is NOT answering; say so plainly (and why) instead of implying it works. If aiBot is missing from the response, say nothing about the bot being on or off.
 5) After WhatsApp is connected, the customer gets their Gambot API token in the app (Settings → General). From then on they use the FULL Gambot MCP tool set (messaging, campaigns, CRM, bots, analytics) by setting GAMBOT_TOKEN.
 
@@ -447,6 +475,16 @@ const RECOVERY: Record<string, { tool?: string; reason: string; humanOnly?: bool
     reason:
       "A customer with the same tax id / phone / email already exists (see data.customerId, data.duplicateField and data.customer). Do NOT create another. Show the user the existing customer and update it with gambot_update_customer instead; only repeat with allowDuplicate=true if the user explicitly wants a second record.",
   },
+  STATUS_IN_USE: {
+    tool: "gambot_get_customers_summary",
+    reason:
+      "A customer status you removed is still used by customers (see data.statusesInUse: id + how many customers). Do NOT drop it. Move those customers to another status with gambot_update_customer (find them with gambot_list_customers(status)), or keep the status in the list you send to gambot_update_customer_settings.",
+  },
+  FOLDER_NOT_EMPTY: {
+    tool: "gambot_list_customer_files",
+    reason:
+      "The folder still holds files. Show them to the user, then either move them out with gambot_move_customer_files (folderId = empty string) before deleting, or call gambot_delete_customer_folder again with keepFiles=true (the files stay with the customer, only the folder goes) if the user agrees.",
+  },
   CONFIRMATION_REQUIRED: {
     tool: "gambot_send_template",
     reason:
@@ -497,10 +535,44 @@ const RECOVERY: Record<string, { tool?: string; reason: string; humanOnly?: bool
     tool: "gambot_get_message_status",
     reason: "The send was accepted but could not be delivered. Check the delivery status/error with gambot_get_message_status before retrying.",
   },
+  SOCIAL_WINDOW_CLOSED: {
+    tool: "gambot_get_social_messages",
+    reason:
+      "Meta's 24-hour messaging window of this Instagram / Messenger chat is closed (the customer did not write in the last 24 hours), so an automated DM cannot be delivered. Do NOT retry and do NOT look for a template (Messenger / Instagram DMs have none). Tell the user the customer has to write again - a new message reopens the window - or that a team member can still answer from the Gambot inbox for up to 7 days. gambot_get_social_messages shows the window and when the customer last wrote.",
+  },
+  ACCOUNT_NOT_CONNECTED: {
+    humanOnly: true,
+    reason:
+      "The Facebook Page / Instagram account of this chat is no longer connected to Gambot. A person must reconnect it in the Gambot app (Settings → Connections); there is no API for that. gambot_list_social_accounts shows what is connected (needsReauth=true = expired).",
+  },
+  NO_FACEBOOK_CONNECTION: {
+    humanOnly: true,
+    reason:
+      "This organization has no Facebook Lead Ads connection, so there is no Meta Ads data to read. Only a PERSON can connect it in the Gambot app: Connections (חיבורים) → New connection → Facebook Lead Ads, ticking the ad account and the ads permission in Facebook's dialog; there is no API for that. Do NOT retry. The CRM side, gambot_get_ads_roi, still works without it (leads, quotes, won, revenue - but no spend / CPL / ROAS).",
+  },
+  NO_AD_ACCOUNTS: {
+    humanOnly: true,
+    reason:
+      "The Facebook connection exists but no ad account is linked to it. A person must reconnect it in the Gambot app (Connections → the Facebook card → Reconnect) and tick the ad account in Facebook's permission dialog. Do NOT retry. gambot_get_ads_roi still returns the CRM side.",
+  },
+  FACEBOOK_REAUTH_REQUIRED: {
+    humanOnly: true,
+    reason:
+      "The Facebook connection's access expired, was revoked, or has no ads token. A person must reconnect it in the Gambot app (Connections → the Facebook card → Reconnect) and approve ad access; there is no API for that. Do NOT retry. gambot_get_ads_roi still returns the CRM side.",
+  },
+  ADS_NOT_AUTHORIZED: {
+    humanOnly: true,
+    reason:
+      "The connected Facebook user has no permission to read this ad account (ads_read). A person must reconnect Facebook in the Gambot app and tick the ad account and the ads permission. Do NOT retry; gambot_list_meta_ad_accounts shows which accounts are linked.",
+  },
+  META_RATE_LIMITED: {
+    reason:
+      "Meta is limiting ad reads for this account right now. Wait a few minutes before the next ads call and do NOT retry in a loop (answers are cached ~2 minutes, so repeating the same question gains nothing).",
+  },
   PAYMENT_METHOD_REQUIRED: {
     humanOnly: true,
     reason:
-      "The WhatsApp Business API account has no active payment method in Meta (separate from Meta Ads billing). The user must add one in Meta Business Settings ▸ Billing.",
+      "The WhatsApp Business API account has no active payment method in Meta (separate from Meta Ads billing and from the Gambot subscription card). The user must add one in Meta Business Settings ▸ Billing & Payments - there is NO API for it (Meta needs cardholder verification), so never offer to enter a card and never ask for card details for Meta. Call gambot_get_payment_methods_guide for the exact where-to-click and give the user the walkthrough video it returns (meta.videoUrl: https://www.youtube.com/watch?v=sP9cAPu3ZT0). After it is added, messages that already failed must be sent again.",
   },
 };
 
@@ -631,8 +703,10 @@ export function createGambotMcpServer(client: GambotClient, opts: CreateServerOp
         annotations: { title: tool.title, ...inferAnnotations(tool.name) },
       },
       async (args: Record<string, unknown>) => {
+        const startedMs = Date.now();
         try {
           const data = await tool.run(client, args);
+          recordToolCall(tool.name, true, Date.now() - startedMs);
           return {
             content: [{ type: "text", text: JSON.stringify(data ?? { ok: true }, null, 2) }],
           };
@@ -640,13 +714,17 @@ export function createGambotMcpServer(client: GambotClient, opts: CreateServerOp
           if (err instanceof GambotApiError) {
             // Forward the FULL structured error + a next-safe-action recommendation so the agent can
             // recover intelligently instead of just seeing a prose message.
+            const body = buildAgentError(err);
+            recordToolCall(tool.name, false, Date.now() - startedMs, String(body.error_code ?? "ERROR"));
             return {
-              content: [{ type: "text", text: JSON.stringify(buildAgentError(err), null, 2) }],
+              content: [{ type: "text", text: JSON.stringify(body, null, 2) }],
               isError: true,
             };
           }
+          const generic = buildGenericAgentError(err);
+          recordToolCall(tool.name, false, Date.now() - startedMs, String(generic.error_code ?? "TOOL_ERROR"));
           return {
-            content: [{ type: "text", text: JSON.stringify(buildGenericAgentError(err), null, 2) }],
+            content: [{ type: "text", text: JSON.stringify(generic, null, 2) }],
             isError: true,
           };
         }

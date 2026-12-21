@@ -7,12 +7,23 @@
     "url": "https://github.com/gambot-ai/gambot-mcp",
     "source": "github"
   },
-  "version": "1.18.0",
+  "websiteUrl": "https://gambot.co.il/whatsapp-mcp/",
+  "version": "1.19.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.gambot.co.il/mcp"
+    },
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.gambot.co.il/mcp/onboarding"
+    }
+  ],
   "packages": [
     {
       "registryType": "npm",
       "identifier": "gambot-mcp",
-      "version": "1.18.0",
+      "version": "1.19.0",
       "transport": {
         "type": "stdio"
       },
