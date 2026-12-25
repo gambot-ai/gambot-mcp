@@ -15,6 +15,7 @@ export type SetupState =
   | "awaiting_whatsapp_connection"
   | "whatsapp_connected_needs_token"
   | "invalid_token"
+  | "account_not_active"
   | "whatsapp_not_connected"
   | "ready_needs_template"
   | "ready_to_send_first_message"
@@ -53,6 +54,7 @@ const ROAD_MAP = [
   "3. whatsapp_connected_needs_token → HUMAN copies the API token (Settings → General) or signs in with OAuth on the hosted MCP",
   "4. ready_needs_template / ready_to_send_first_message → send the first test message",
   "5. ready → registered webhook + approved template + sender number all verified",
+  "6. account_not_active → the token is valid but the ACCOUNT is blocked (free trial ended / a payment failed / cancelled): HUMAN adds a payment method at next_action.url, or contacts Gambot support (cancelled)",
 ];
 
 function arr(x: any): any[] {
@@ -205,6 +207,39 @@ export async function buildSetupReport(
           instructions: "Copy a fresh token from Gambot → Settings → General (starts with gmbt_) and update GAMBOT_TOKEN / reconnect OAuth.",
           url: "https://app.gambot.co.il/settings",
         },
+        road_map: ROAD_MAP,
+      };
+    }
+    // 402 ACCOUNT_NOT_ACTIVE: the token is fine but the ACCOUNT is blocked (free trial ended / a payment failed / cancelled) and every call is refused until that is settled - this is NOT "no WhatsApp number".
+    if (e instanceof GambotApiError && (e.status === 402 || e.code === "ACCOUNT_NOT_ACTIVE")) {
+      const d: any = e.data && typeof e.data === "object" ? e.data : {};
+      const paymentUrl: string | undefined = typeof d.paymentUrl === "string" && d.paymentUrl ? d.paymentUrl : undefined;
+      const accountStatus: string = typeof d.accountStatus === "string" && d.accountStatus ? d.accountStatus : "blocked";
+      return {
+        ok: true,
+        state: "account_not_active",
+        summary: `The token is valid but the Gambot account is not active (status: ${accountStatus}), so every API/MCP call is refused until that is settled. ${e.message}`,
+        has_token: true,
+        organization,
+        checks: { account_status: accountStatus, numbers_error: e.message },
+        next_action: paymentUrl
+          ? {
+              actor: "human",
+              url: paymentUrl,
+              instructions:
+                `Tell the user what the status means (${accountStatus}) and give them this link: the personal add-payment page of their organization - the card is typed there, never in the chat. ` +
+                (accountStatus === "trial_expired"
+                  ? "Say first that saving the card starts the paid plan (the first charge is the next day) and API/MCP access resumes within about a minute."
+                  : "Saving the card resumes API/MCP access."),
+              then: "After the card is saved, call this tool again.",
+            }
+          : {
+              actor: "human",
+              instructions:
+                `Tell the user the account status is ${accountStatus}. A payment method does not reactivate it: they must contact Gambot support - ` +
+                `WhatsApp ${d.supportWhatsApp || "https://wa.me/97233768997"} or ${d.supportEmail || "support@gambot.co.il"}.`,
+              then: "After support reactivates the account, call this tool again.",
+            },
         road_map: ROAD_MAP,
       };
     }

@@ -520,16 +520,16 @@ test('AI agent defaults + every tab are documented: website, test exemption, han
   for (const needle of [
     'WHAT A NEW ACCOUNT\'S AGENT ALREADY HAS',
     'personalChatsTestNumbers', 'round_robin', 'triggeredActions', 'answerPricingQuestions', 'enableSchedulingFeatures', 'gambot_list_connections',
-    'aiHttpTools', 'scrapeSources', 'dbAccessTables', 'questionnaireQuestions', 'enableMediaProcessing', 'מעקב אחרי לקוחות', 'whatsAppReminderMaxPerSession',
+    'aiHttpTools', 'scrapeSources', 'dbAccessTables', 'questionnaireQuestions', 'enableMediaProcessing', 'מעקב אחרי לקוחות', 'whatsAppReminderMaxPerSession', 'extraWhatsAppReminders', 'CUSTOMER MEETING REMINDERS',
   ]) assert.ok(server.includes(needle), `server instructions must mention: ${needle}`);
   const doc = readFileSync(new URL('../skills/gambot-whatsapp/references/ai-agent.md', import.meta.url), 'utf8');
   for (const needle of [
     'The website given when the account is created', 'personalChatsTestNumbers', 'transferOwnership', 'triggeredActions', 'answerPricingQuestions',
     'Connect the agent to the calendar', 'gambot_list_connections', 'aiHttpTools', 'scrapeSources', 'dbAccessTables', 'questionnaireQuestions',
-    'mediaTypeHandling', 'enableProActive', 'whatsAppReminderMaxPerSession', 'מעקב אחרי לקוחות',
+    'mediaTypeHandling', 'enableProActive', 'whatsAppReminderMaxPerSession', 'מעקב אחרי לקוחות', 'extraWhatsAppReminders', 'More than one reminder',
   ]) assert.ok(doc.includes(needle), `ai-agent.md must mention: ${needle}`);
   const update = tool('gambot_update_ai_action').description;
-  for (const needle of ['triggeredActions', 'aiHttpTools', 'scrapeSources', 'dbAccessTables', 'enableMediaProcessing', 'proActiveSteps', 'connectionId']) assert.ok(update.includes(needle), `gambot_update_ai_action must mention: ${needle}`);
+  for (const needle of ['triggeredActions', 'aiHttpTools', 'scrapeSources', 'dbAccessTables', 'enableMediaProcessing', 'proActiveSteps', 'connectionId', 'extraWhatsAppReminders', 'MEETING REMINDERS']) assert.ok(update.includes(needle), `gambot_update_ai_action must mention: ${needle}`);
   // creating an account: the website is the thing everything is built from
   const tools = readFileSync(new URL('../src/tools.ts', import.meta.url), 'utf8');
   assert.ok(tools.includes("NEVER a page of the platform / agent product you yourself run on"), 'companyUrl hint must forbid platform pages');
@@ -607,4 +607,291 @@ test('server.json lists the hosted remote MCP + onboarding endpoints (registry l
   for (const r of sj.remotes) assert.equal(r.type, 'streamable-http');
   assert.equal(sj.packages[0].identifier, 'gambot-mcp', 'the stdio npm package stays');
   assert.ok(sj.description.length <= 100, 'registry limit: description <= 100 chars');
+});
+// ── Quote settings: the document settings + the "sent" automations (defaults in every organization) ──
+test('quote settings: both tools are registered once; the get is read-only, the update is a plain write', () => {
+  for (const n of ['gambot_get_quote_settings', 'gambot_update_quote_settings']) {
+    const matches = TOOLS.filter((t) => t.name === n);
+    assert.equal(matches.length, 1, `${n} must be registered exactly once`);
+    assert.ok(matches[0].description.length > 200, `${n} needs a real description`);
+  }
+  assert.equal(inferAnnotations('gambot_get_quote_settings').readOnlyHint, true);
+  assert.equal(inferAnnotations('gambot_update_quote_settings').readOnlyHint, false);
+  assert.equal(inferAnnotations('gambot_update_quote_settings').destructiveHint, false);
+});
+
+test('quote settings: the descriptions teach the defaults, the salesperson section, the logo rule and what is not editable', () => {
+  const get = tool('gambot_get_quote_settings').description;
+  const upd = tool('gambot_update_quote_settings').description;
+  assert.match(get, /automation/);
+  assert.match(get, /DEFAULT ON in every organization/);
+  assert.match(get, /quote sent/);
+  assert.match(upd, /DEFAULT ON in every organization/);
+  assert.match(upd, /stageMoveLead/);
+  assert.match(upd, /salesperson/);
+  assert.match(upd, /https:\/\//);
+  assert.match(upd, /NOT editable here/);
+  const src = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+  assert.match(src, /QUOTE SETTINGS/);
+  assert.match(src, /DEFAULTS IN EVERY ORGANIZATION/);
+});
+
+test('quote settings: GET and PATCH routes (includeLogo only when asked; the body is sent as given)', async () => {
+  const { c, calls } = recordingClient();
+  await tool('gambot_get_quote_settings').run(c, {});
+  await tool('gambot_get_quote_settings').run(c, { includeLogo: true });
+  const patch = {
+    companyName: 'חברה בע"מ', logo: 'https://example.com/logo.png',
+    sections: { salesperson: { enabled: true, showByDefault: true } },
+    autoMarkSentOnSend: true, stageMoveLead: { sent: { enabled: true, stageId: 'quote_sent' } },
+  };
+  await tool('gambot_update_quote_settings').run(c, patch);
+  assert.deepEqual(calls[0], { method: 'GET', path: '/quotes/settings', query: { includeLogo: undefined } });
+  assert.deepEqual(calls[1], { method: 'GET', path: '/quotes/settings', query: { includeLogo: 'true' } });
+  assert.deepEqual(calls[2], { method: 'PATCH', path: '/quotes/settings', body: patch });
+});
+
+test('quote settings: the update schema accepts the documented shapes and rejects typos', () => {
+  const schema = z.object(tool('gambot_update_quote_settings').inputSchema);
+  assert.doesNotThrow(() => schema.parse({
+    companyName: 'חברה בע"מ', taxId: '515000000', logo: '', primaryColor: '#2e6155',
+    sections: { salesperson: { enabled: true, showByDefault: true }, notes: { showByDefault: false } },
+    autoMarkSentOnSend: true,
+    stageMoveLead: { sent: { enabled: true, stageId: 'quote_sent' }, rejected: { enabled: false, stageId: '' } },
+    quoteColumns: { labels: { qty: 'כמות' }, hide: { unitPrice: true }, productText: 'both' },
+    extraCompanyFields: [{ label: 'מס׳ תיק ניכויים', value: '123' }],
+  }));
+  assert.throws(() => schema.parse({ sections: { salespersn: { enabled: true } } }), 'unknown section');
+  assert.throws(() => schema.parse({ sections: { salesperson: { visible: true } } }), 'unknown section flag');
+  assert.throws(() => schema.parse({ stageMoveLead: { sent: { enabled: 'yes', stageId: 'x' } } }), 'enabled must be boolean');
+  assert.throws(() => schema.parse({ quoteColumns: { productText: 'wide' } }), 'bad productText');
+});
+// ── Invoice settings: the document + numbering + readiness + effective automation (and the honest "stored only" switches) ──
+test('invoice settings: both tools are registered once; the get is read-only, the update is a plain write', () => {
+  for (const n of ['gambot_get_invoice_settings', 'gambot_update_invoice_settings']) {
+    const matches = TOOLS.filter((t) => t.name === n);
+    assert.equal(matches.length, 1, `${n} must be registered exactly once`);
+    assert.ok(matches[0].description.length > 400, `${n} needs a real description`);
+  }
+  assert.equal(inferAnnotations('gambot_get_invoice_settings').readOnlyHint, true);
+  assert.equal(inferAnnotations('gambot_update_invoice_settings').readOnlyHint, false);
+  assert.equal(inferAnnotations('gambot_update_invoice_settings').destructiveHint, false);
+});
+
+test('invoice settings: the descriptions teach readiness, the effective automation, the numbering guard and what is not editable', () => {
+  const get = tool('gambot_get_invoice_settings').description;
+  const upd = tool('gambot_update_invoice_settings').description;
+  assert.match(get, /readiness/);
+  assert.match(get, /automation/);
+  assert.match(get, /crmLinks/);
+  assert.match(get, /NOT acted on yet/, 'the get must say which switches are only stored');
+  assert.match(upd, /confirmLowerNumbering/);
+  assert.match(upd, /sequentially/);
+  assert.match(upd, /NOT editable here/);
+  assert.match(upd, /https:\/\//);
+  const src = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+  assert.match(src, /INVOICE SETTINGS and how a business runs on them/);
+  assert.match(src, /Numbering is LEGAL/);
+  assert.match(src, /allocationThreshold/);
+  // the stale statutory schedule (15,000 in 2026 / 5,000 from 2028) must not come back: the code's schedule is 5,000 since 1.6.2026
+  const tools = readFileSync(new URL('../src/tools.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(src + tools, /5,000 from 2028/);
+});
+
+test('invoice settings: GET and PATCH routes (includeImages only when asked; the body is sent as given)', async () => {
+  const { c, calls } = recordingClient();
+  await tool('gambot_get_invoice_settings').run(c, {});
+  await tool('gambot_get_invoice_settings').run(c, { includeImages: true });
+  const patch = {
+    companyName: 'חברה בע"מ', taxId: '515000000', template: 'modern',
+    counters: { credit_invoice: { prefix: 'CRI', digits: 5, next: 1 } }, docCopyEmails: ['books@example.com'],
+  };
+  await tool('gambot_update_invoice_settings').run(c, patch);
+  assert.deepEqual(calls[0], { method: 'GET', path: '/invoices/settings', query: { includeImages: undefined } });
+  assert.deepEqual(calls[1], { method: 'GET', path: '/invoices/settings', query: { includeImages: 'true' } });
+  assert.deepEqual(calls[2], { method: 'PATCH', path: '/invoices/settings', body: patch });
+});
+
+test('invoice settings: the update schema accepts the documented shapes and rejects typos', () => {
+  const schema = z.object(tool('gambot_update_invoice_settings').inputSchema);
+  assert.doesNotThrow(() => schema.parse({
+    companyName: 'חברה בע"מ', taxId: '515000000', logo: '', signature: '', primaryColor: '#2e6155', template: 'minimal', showSignature: false,
+    vatRate: 18, bankName: 'x', counters: { tax_invoice: { next: 120 }, receipt: { prefix: 'REC', digits: 5, next: 1 } }, confirmLowerNumbering: true,
+    orgContactEmail: 'a@b.co', docCopyEmails: ['c@d.co'], accountantEmail: 'acc@b.co', monthlyReportEnabled: true, monthlyReportDocTypes: ['tax_invoice'], monthlyReportExtraEmails: [],
+  }));
+  assert.throws(() => schema.parse({ template: 'fancy' }), 'unknown template');
+  assert.throws(() => schema.parse({ counters: { tax_invoice: { start: 1 } } }), 'unknown counter field');
+  assert.throws(() => schema.parse({ counters: { tax_invoice: { digits: 12 } } }), 'digits out of range');
+  assert.throws(() => schema.parse({ vatRate: 180 }), 'vat out of range');
+  assert.throws(() => schema.parse({ docCopyEmails: 'a@b.co' }), 'copies must be an array');
+});
+test('silent AI on a free trial + exact keyword matching: instructions, tool descriptions and the AI doc tell agents the cause and the fix (proven on a real account)', () => {
+  const server = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+  for (const needle of [
+    'FREE TRIAL = 100 AI REPLIES IN TOTAL', 'trialCapLocked', 'TRIAL_AI_CAP_LOCKED', 'do NOT rebuild the AI as keyword/menu bots',
+    'KEYWORD MATCHING IS EXACT AND CASE-SENSITIVE', 'they do not take turns', 'a message that matches no bot gets NO reply when the AI is off',
+  ]) assert.ok(server.includes(needle), `server instructions must mention: ${needle}`);
+  const keyword = tool('gambot_create_keyword_autoreply').description;
+  for (const needle of ['EXACT AND CASE-SENSITIVE', 'ONE BOT PER KEYWORD', 'trialCapLocked']) assert.ok(keyword.includes(needle), `gambot_create_keyword_autoreply must mention: ${needle}`);
+  const list = tool('gambot_list_bots').description;
+  assert.ok(list.includes('trialCapLocked=true') && list.includes('gambot_create_payment_link'), 'gambot_list_bots must explain trialCapLocked and the fix');
+  const doc = readFileSync(new URL('../skills/gambot-whatsapp/references/ai-agent.md', import.meta.url), 'utf8');
+  for (const needle of ['100 AI replies', 'trialCapLocked', 'TRIAL_AI_CAP_LOCKED', 'gambot_create_payment_link']) assert.ok(doc.includes(needle), `ai-agent.md must mention: ${needle}`);
+});
+
+test('bot-vs-bot overlap, bad operators and the frozen AI: instructions, descriptions and docs tell agents what the server now returns', () => {
+  const server = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+  for (const needle of [
+    'OTHER AGENTS BUILD BOTS TOO', 'triggersOn', 'botOverlap', 'BOT_OVERLAP', 'merge them into ONE bot',
+    'OPERATORS MUST BE SPELLED EXACTLY', 'does not contain', 'INVALID_TRIGGER_OPERATOR', 'TRIGGER_INVALID_OPERATOR', 'Is Any Message?',
+    'THE FROZEN STATE IS SHOWN TO YOU', 'frozen.paymentUrl', 'add_payment_method', 'aiBot.state "frozen"',
+  ]) assert.ok(server.includes(needle), `server instructions must mention: ${needle}`);
+
+  const list = tool('gambot_list_bots').description;
+  for (const needle of ['triggersOn', 'BOT_OVERLAP', 'botOverlap', 'invalidOperators', 'TRIGGER_INVALID_OPERATOR', 'frozen.paymentUrl']) assert.ok(list.includes(needle), `gambot_list_bots must mention: ${needle}`);
+  const setStatus = tool('gambot_set_bot_status').description;
+  for (const needle of ['BOT_OVERLAP', 'TRIGGER_INVALID_OPERATOR', 'frozen.paymentUrl']) assert.ok(setStatus.includes(needle), `gambot_set_bot_status must mention: ${needle}`);
+  for (const name of ['gambot_create_bot', 'gambot_update_bot']) {
+    const d = tool(name).description;
+    for (const needle of ['does not contain', 'Is Any Message?', 'INVALID_TRIGGER_OPERATOR']) assert.ok(d.includes(needle), `${name} must mention: ${needle}`);
+  }
+  assert.ok(tool('gambot_update_bot').description.includes('frozen.paymentUrl'));
+  assert.ok(tool('gambot_get_bot').description.includes('trialCapLocked'));
+  assert.ok(tool('gambot_create_keyword_autoreply').description.includes('BOT_OVERLAP'), 'bot-creating tools must explain BOT_OVERLAP');
+  assert.ok(tool('gambot_get_onboarding_status').description.includes('frozen'), 'the onboarding status description must explain aiBot.state frozen');
+
+  const doc = readFileSync(new URL('../skills/gambot-whatsapp/references/ai-agent.md', import.meta.url), 'utf8');
+  for (const needle of ['BOT_OVERLAP', 'triggersOn', 'TRIGGER_INVALID_OPERATOR', 'INVALID_TRIGGER_OPERATOR', 'frozen.paymentUrl', 'Other agents build bots too']) assert.ok(doc.includes(needle), `ai-agent.md must mention: ${needle}`);
+  const onboarding = readFileSync(new URL('../skills/gambot-whatsapp/references/onboarding.md', import.meta.url), 'utf8');
+  assert.ok(onboarding.includes('| `frozen` |'), 'onboarding.md must list aiBot.state frozen');
+  const errors = readFileSync(new URL('../skills/gambot-whatsapp/references/errors.md', import.meta.url), 'utf8');
+  assert.ok(errors.includes('`INVALID_TRIGGER_OPERATOR`') && errors.includes('`TRIAL_AI_CAP_LOCKED`'), 'errors.md must list INVALID_TRIGGER_OPERATOR and the frozen notice');
+});
+
+test('a bot refused for an unknown operator comes back as structured guidance that points at the fix', () => {
+  const err = new GambotApiError(
+    400,
+    'Not saved: the trigger (step 1) uses "not contains" (write "does not contain") - the bot engine does not recognise that operator.',
+    'invalid_trigger_operator',
+    'INVALID_TRIGGER_OPERATOR',
+    { issues: [{ operator: 'not contains', use: 'does not contain' }] },
+    { success: false, error: 'invalid_trigger_operator', code: 'INVALID_TRIGGER_OPERATOR' }
+  );
+  const out = buildAgentError(err);
+  assert.equal(out.code, 'INVALID_TRIGGER_OPERATOR');
+  assert.equal(out.recommendedAction.tool, 'gambot_get_bot');
+  assert.match(String(out.recommendedAction.reason), /does not contain/);
+  assert.deepEqual(out.data.issues[0], { operator: 'not contains', use: 'does not contain' });
+});
+
+test('bot creation safety net: existingBotsBefore shows what each bot answers, overlaps, bad operators and the frozen notice', async () => {
+  const frozen = { frozen: true, code: 'TRIAL_AI_CAP_LOCKED', action: 'add_payment_method', paymentUrl: 'https://gambot.co.il/addpayment?organizationName=acme&conversion=1', message: 'The AI agent is FROZEN' };
+  const items = [
+    {
+      id: 'B1', name: 'Menu words', status: 'active', role: 'main_bot', triggerKind: 'incoming_message', triggersOn: 'message contains "menu"', builtBy: 'mcp',
+      botOverlap: { scenario: 'bot_vs_bot', answersSameMessagesAs: [{ botId: 'B2', name: 'Menu again', builtBy: 'api', triggersOn: 'message equals "menu"', exampleMessage: 'menu' }] },
+      invalidOperators: [{ operator: 'not contains', use: 'does not contain' }], trialCapLocked: false,
+    },
+    { id: 'AI1', name: 'GAMBOT AI AGENT', status: 'inactive', role: 'gambot_ai', builtBy: 'gambot_ai_agent', trialCapLocked: true },
+  ];
+  const posts = [];
+  const c = new GambotClient({ token: 'gmbt_x' });
+  c.get = async (path) => (path === '/bots' ? { success: true, data: { count: items.length, frozen, items, warnings: [] } } : { success: true });
+  c.post = async (path, body) => (posts.push([path, body]), { success: true, data: { botId: 'N1', warnings: [] } });
+
+  const out = await tool('gambot_create_keyword_autoreply').run(c, { name: 'New', keywords: ['hi'], replyText: 'hello' });
+  assert.equal(posts.length, 1, 'the create call itself still goes through');
+  const [first, ai] = out.existingBotsBefore;
+  assert.equal(first.triggersOn, 'message contains "menu"');
+  assert.equal(first.botOverlap.scenario, 'bot_vs_bot');
+  assert.equal(first.botOverlap.answersSameMessagesAs[0].botId, 'B2');
+  assert.deepEqual(first.invalidOperators, [{ operator: 'not contains', use: 'does not contain' }]);
+  assert.equal(first.trialCapLocked, undefined, 'only a frozen bot carries the flag');
+  assert.equal(ai.trialCapLocked, true);
+  assert.equal(out.frozenAiAgent.paymentUrl, frozen.paymentUrl, 'the add-card link of the organization reaches the agent even from a create call');
+  assert.equal(out.data.botId, 'N1');
+
+  // No frozen account: no frozen key at all.
+  const c2 = new GambotClient({ token: 'gmbt_x' });
+  c2.get = async () => ({ success: true, data: { count: 0, items: [], warnings: [] } });
+  c2.post = async () => ({ success: true, data: { botId: 'N2' } });
+  const out2 = await tool('gambot_create_keyword_autoreply').run(c2, { name: 'New', keywords: ['hi'], replyText: 'hello' });
+  assert.equal('frozenAiAgent' in out2, false);
+});
+
+// ── A blocked organization / a used-up trial allowance: what the agent is told to do (the API answers 402 with data.action + data.paymentUrl or the support channels) ──
+const ACCOUNT_LINK = 'https://gambot.co.il/addpayment?organizationName=acme&conversion=1';
+
+test('trial ended (ACCOUNT_NOT_ACTIVE): human-only, give data.paymentUrl, say the paid plan starts, never take a card in the chat', () => {
+  const out = buildAgentError(new GambotApiError(402, 'Your Gambot free trial has ended …', 'account_blocked', 'ACCOUNT_NOT_ACTIVE',
+    { accountStatus: 'trial_expired', action: 'add_payment_method', paymentUrl: ACCOUNT_LINK }));
+  assert.equal(out.status, 'action_required');
+  assert.equal(out.error_code, 'ACCOUNT_NOT_ACTIVE');
+  assert.equal(out.can_recover, false, 'only the customer can settle it');
+  assert.equal(out.data.paymentUrl, ACCOUNT_LINK, 'the personal link reaches the agent');
+  assert.match(String(out.reason), /data\.paymentUrl/);
+  assert.match(String(out.reason), /trial_expired/);
+  assert.match(String(out.reason), /first charge is the next day/);
+  assert.match(String(out.reason), /never ask for card details/);
+});
+
+test('cancelled account (ACCOUNT_NOT_ACTIVE): NO payment link - the customer is sent to Gambot support', () => {
+  const out = buildAgentError(new GambotApiError(402, 'cancelled', 'account_blocked', 'ACCOUNT_NOT_ACTIVE',
+    { accountStatus: 'cancelled', action: 'contact_support', paymentUrl: null, supportWhatsApp: 'https://wa.me/97233768997', supportEmail: 'support@gambot.co.il' }));
+  assert.equal(out.can_recover, false);
+  assert.equal(out.data.action, 'contact_support');
+  assert.match(String(out.reason), /cancelled/);
+  assert.match(String(out.reason), /give NO payment link/);
+  assert.match(String(out.reason), /data\.supportWhatsApp/);
+});
+
+test('a used-up trial allowance (API/MCP credits, marketing e-mail) is human-only and points at the personal link; the plan overage points at support; the broadcast guard stays recoverable', () => {
+  for (const code of ['TRIAL_API_CREDITS_EXHAUSTED', 'TRIAL_EMAIL_LIMIT']) {
+    const out = buildAgentError(new GambotApiError(402, 'x', 'x', code, { action: 'add_payment_method', paymentUrl: ACCOUNT_LINK }));
+    assert.equal(out.status, 'action_required', code);
+    assert.equal(out.can_recover, false, code);
+    assert.match(String(out.reason), /data\.paymentUrl/, code);
+    assert.match(String(out.reason), /first charge is the next day/, code);
+    assert.match(String(out.reason), /Do NOT retry/, code);
+  }
+  const plan = buildAgentError(new GambotApiError(402, 'x', 'api_credits_limit', 'API_CREDITS_LIMIT_REACHED', { action: 'upgrade_plan_or_contact_support' }));
+  assert.equal(plan.status, 'action_required');
+  assert.equal(plan.can_recover, false);
+  assert.match(String(plan.reason), /data\.supportWhatsApp/);
+  assert.doesNotMatch(String(plan.reason), /give them data\.paymentUrl/, 'a card does not lift the plan overage limit');
+  const bc = buildAgentError(new GambotApiError(409, 'x', 'broadcast_allowance_exceeded', undefined,
+    { broadcastAllowance: { available: 10 }, action: 'add_payment_method', paymentUrl: ACCOUNT_LINK }));
+  assert.equal(bc.error_code, 'BROADCAST_ALLOWANCE_EXCEEDED');
+  assert.equal(bc.can_recover, true, 'the agent can still reduce the audience');
+  assert.match(String(bc.reason), /data\.paymentUrl/);
+  assert.match(String(bc.reason), /first charge is the next day/);
+});
+
+test('setup: a blocked account (402 on /numbers) is account_not_active with the personal link - never "no WhatsApp number"', async () => {
+  const blocked = new GambotApiError(402, 'Your Gambot free trial has ended …', 'account_blocked', 'ACCOUNT_NOT_ACTIVE',
+    { accountStatus: 'trial_expired', action: 'add_payment_method', paymentUrl: ACCOUNT_LINK });
+  const r = await buildSetupReport(fakeClient('gmbt_x', { '/numbers': blocked }), {});
+  assert.equal(r.state, 'account_not_active');
+  assert.equal(r.next_action.actor, 'human');
+  assert.equal(r.next_action.url, ACCOUNT_LINK);
+  assert.match(String(r.next_action.instructions), /paid plan/);
+  assert.equal(r.checks.account_status, 'trial_expired');
+  assert.ok(r.road_map.some((l) => l.includes('account_not_active')), 'the road map lists the state');
+});
+
+test('setup: a cancelled account gets the support channels and no payment link', async () => {
+  const cancelled = new GambotApiError(402, 'cancelled', 'account_blocked', 'ACCOUNT_NOT_ACTIVE',
+    { accountStatus: 'cancelled', action: 'contact_support', paymentUrl: null, supportWhatsApp: 'https://wa.me/97233768997', supportEmail: 'support@gambot.co.il' });
+  const r = await buildSetupReport(fakeClient('gmbt_x', { '/numbers': cancelled }), {});
+  assert.equal(r.state, 'account_not_active');
+  assert.equal(r.next_action.url, undefined);
+  assert.match(String(r.next_action.instructions), /wa\.me\/97233768997/);
+  assert.match(String(r.next_action.instructions), /support@gambot\.co\.il/);
+});
+
+test('errors.md lists every account / limit answer an agent can get', () => {
+  const errors = readFileSync(new URL('../skills/gambot-whatsapp/references/errors.md', import.meta.url), 'utf8');
+  for (const code of ['ACCOUNT_NOT_ACTIVE', 'TRIAL_API_CREDITS_EXHAUSTED', 'API_CREDITS_LIMIT_REACHED', 'BROADCAST_ALLOWANCE_EXCEEDED', 'TRIAL_EMAIL_LIMIT']) {
+    assert.ok(errors.includes('`' + code + '`'), `errors.md must list ${code}`);
+  }
 });

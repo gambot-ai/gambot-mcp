@@ -53,6 +53,7 @@ REST equivalents (public, no auth): `POST /onboarding/create-trial-self-serve` (
 |---|---|---|
 | `on` | Built and switched on (the scan was the business's own site with enough content) | It is answering |
 | `off` | Built but kept OFF (site not provably the business's own, or too little content) | It is NOT answering until the owner reviews and switches it on in the app |
+| `frozen` | Built, but the free trial's 100 AI replies are used up and no card is on file | It is NOT answering and cannot be switched on; give them `paymentUrl` to add a card - saving it starts the paid plan and the AI comes back by itself |
 | `building` | The background scan is still running | Poll again in a few minutes |
 | `not_built` | No website was given | There is no AI bot, bots or catalog; they need a website |
 

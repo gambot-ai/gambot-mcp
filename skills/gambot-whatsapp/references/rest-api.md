@@ -53,7 +53,7 @@ Error (branch on `code`, not on prose):
 | `DELETE /webhooks/forward` | `webhooks:write` | Disable forwarding |
 | `POST /webhooks/test` | `webhooks:write` | Send a test event to the registered (or given) URL |
 
-The API also covers contacts, leads, customers, cases, tasks, notes, campaigns, bots and analytics; see the full reference.
+The API also covers contacts, leads, customers, cases, tasks, notes, quotes (including the quote settings: `GET` / `PATCH /quotes/settings`), invoices and accounting documents (including the invoice settings: `GET` / `PATCH /invoices/settings`), campaigns, bots and analytics; see the full reference.
 
 Public (no auth) onboarding endpoints: `POST /onboarding/create-trial-self-serve`, `GET /onboarding/status`, `GET /waba/connect-link`, `GET /trial-limits` (what the free trial includes), `GET /onboarding/payment-methods` (the Gambot and Meta payment methods, where to add each, video). See [onboarding.md](onboarding.md).
 

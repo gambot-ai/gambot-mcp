@@ -59,7 +59,7 @@ Client UIs change; if a path above has moved, check that client's current MCP do
 
 ## Start with the golden-path tool
 
-`gambot_setup_whatsapp_integration` works with or without a token. It reports the state (`no_account_known`, `account_missing`, `awaiting_whatsapp_connection`, `whatsapp_connected_needs_token`, `invalid_token`, `whatsapp_not_connected`, `ready_needs_template`, `ready_to_send_first_message`, `ready`) and returns `next_action` with `actor` = `agent`, `human` or `none`. It only reads state; it never bypasses Meta authorization.
+`gambot_setup_whatsapp_integration` works with or without a token. It reports the state (`no_account_known`, `account_missing`, `awaiting_whatsapp_connection`, `whatsapp_connected_needs_token`, `invalid_token`, `account_not_active` (the token is valid but the organization is blocked - free trial ended / payment failed / cancelled: `next_action.url` is the personal add-payment page, or the support channels for a cancelled account), `whatsapp_not_connected`, `ready_needs_template`, `ready_to_send_first_message`, `ready`) and returns `next_action` with `actor` = `agent`, `human` or `none`. It only reads state; it never bypasses Meta authorization.
 
 ## Tool map (most used)
 
@@ -75,7 +75,7 @@ Client UIs change; if a path above has moved, check that client's current MCP do
 | Meta Ads spend, campaigns, cost per lead, ROAS (needs the Facebook Lead Ads connection with ads access; read-only) | `gambot_list_facebook_lead_connections` → `gambot_list_meta_ad_accounts` → `gambot_list_meta_campaigns` / `gambot_get_meta_ad_insights` (daily, ad level, Facebook vs Instagram) → `gambot_get_ads_roi` (CRM side: won + revenue + ROAS) |
 | Download an image / file / voice note from a message or webhook | `gambot_get_media_url` (`mediaId`, or `metaMediaId` + `from`) |
 | Which WhatsApp number to use | `gambot_list_numbers` first. `needsSenderChoice` → pass `from` (the phone, e.g. 97250…) on every send, campaign and bot. `chooseNumberForTemplates` → also on `gambot_create_template` and `gambot_upload_template_media`. One number: omit `from` |
-| Create a template | `gambot_create_template` |
+| Create a template | `gambot_template_category_guide` → `gambot_create_template` (a sample `example` for every `{{n}}` variable, or Meta rejects it) → `gambot_get_template` (Meta's verdict; a rejection explains what to fix) |
 | Webhooks | `gambot_register_webhook`, `gambot_get_webhook`, `gambot_test_webhook` |
 | Many recipients | `gambot_send_campaign` (confirm with the user first) |
 | Account creation | `gambot_check_organization`, `gambot_create_trial_account`, `gambot_get_onboarding_status`, `gambot_get_trial_limits` (what the free trial includes - public), `gambot_get_payment_methods_guide` (the Gambot + Meta payment methods, where to add each, video - public) |

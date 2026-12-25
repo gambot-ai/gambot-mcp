@@ -66,7 +66,7 @@ Direct messages only (comments are not available through the API). These chats h
 
 ```
 Is a Page / Instagram account connected?   GET /social/accounts              (MCP: gambot_list_social_accounts)
-   └─ empty → only a person can connect it: Gambot app → Settings → Connections (Premium plan and above)
+   └─ empty → only a person can connect it: Gambot app → Settings → Connections (Pro plan and above)
 Who wrote?                                 GET /social/conversations         (MCP: gambot_list_social_conversations)
 Read the thread (+ is it still open?)      GET /social/conversations/{chatKey}/messages   (MCP: gambot_get_social_messages)
 Answer                                     POST /social/messages/send-text   (MCP: gambot_send_social_message)

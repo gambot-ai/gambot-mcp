@@ -10,6 +10,15 @@ export interface GambotTool {
   run: (client: GambotClient, args: any) => Promise<unknown>;
 }
 
+// Quote settings helpers (gambot_update_quote_settings)
+const leadStageId = z.string().optional();
+const sectionFlags = z
+  .object({
+    enabled: z.boolean().optional().describe("The section exists in the quote editor."),
+    showByDefault: z.boolean().optional().describe("It is switched on for every NEW quote."),
+  })
+  .strict();
+
 // Common field helpers
 const phone = z.string().describe("Phone number, ideally E.164 international format (country code, digits only, no leading 0), e.g. 972501234567 or 12025551234. A local/national number (e.g. leading 0) is accepted when a country is provided — or when the organization has a saved country from onboarding; otherwise it's rejected as ambiguous.");
 
@@ -219,7 +228,7 @@ export const TOOLS: GambotTool[] = [
     name: "gambot_list_social_accounts",
     title: "List connected Facebook Pages / Instagram accounts (DMs)",
     description:
-      "List the Facebook Pages and linked Instagram accounts connected to this organization for DIRECT MESSAGES (Messenger + Instagram DMs). Call it first when the user talks about Instagram / Facebook / Messenger messages: an empty list means nothing is connected, and a PERSON has to connect it in the Gambot app (Settings > Connections; Premium plan and above) - you cannot do that through the API. " +
+      "List the Facebook Pages and linked Instagram accounts connected to this organization for DIRECT MESSAGES (Messenger + Instagram DMs). Call it first when the user talks about Instagram / Facebook / Messenger messages: an empty list means nothing is connected, and a PERSON has to connect it in the Gambot app (Settings > Connections; Pro plan and above) - you cannot do that through the API. " +
       "Returns { count, items:[ { pageId, pageName, messenger, instagram:{ userId, username } | null, subscribed, needsReauth, autoReplyDm, autoReplyComments, privateReplyToComments, connectedAt } ] } (no tokens). needsReauth=true means the connection expired: a person must reconnect it. " +
       "Only DMs are available through the API - comments are not.",
     inputSchema: {},
@@ -478,6 +487,7 @@ export const TOOLS: GambotTool[] = [
       "Explains the difference between SERVICE (UTILITY) and MARKETING WhatsApp templates and how Meta decides: what makes a template qualify as UTILITY, " +
       "what makes Meta re-label it as MARKETING, why UTILITY is cheaper and less error-prone (marketing templates can fail with 131049 'healthy ecosystem' / " +
       "130472 'experiment' limits), concrete rewrite tips and generic service-template examples. It also carries the default for EVERY template: try SERVICE (UTILITY) first, because nobody can know in advance how Meta will classify it (`recommendation`). " +
+      "It also carries `metaTemplateRules`: how to BUILD a template Meta accepts (a sample value for every variable, the format rules and limits, how to read Meta's verdict, what each rejection reason means). " +
       "Call it BEFORE gambot_create_template, and whenever gambot_get_message_status returns failureInfo.serviceAlternative.applies=true.",
     inputSchema: {},
     run: (c) => c.get("/templates/category-guide"),
@@ -485,7 +495,10 @@ export const TOOLS: GambotTool[] = [
   {
     name: "gambot_get_template",
     title: "Get template",
-    description: "Get a single template by id, including Meta approval status.",
+    description:
+      "Get a single template by id, including Meta's verdict: status APPROVED | PENDING | REJECTED, and the real category. " +
+      "A REJECTED template carries `reason` (e.g. INVALID_FORMAT, INCORRECT_CATEGORY) and, when Meta gave one, `rejectionDetail` + `rejectionRecommendation` (Meta's own explanation of what to fix). " +
+      "Fix the cause and create a new template under a new name (gambot_create_template; rules: gambot_template_category_guide → metaTemplateRules). A rejected template cannot be sent.",
     inputSchema: { templateId: z.string() },
     run: (c, a) => c.get(`/templates/${encodeURIComponent(a.templateId)}`),
   },
@@ -524,6 +537,11 @@ export const TOOLS: GambotTool[] = [
     title: "Create template",
     description:
       "Create a new WhatsApp template (submitted to Meta for approval). Name must be English, lowercase_with_underscores. " +
+      "── HARD RULE, SAMPLES: EVERY {{n}} variable in the BODY (and in a HEADER text, and in a URL button's url) needs a realistic sample value in `example`, one per variable, in order: " +
+      'BODY {type:"BODY",text:"Hi {{1}}, your visit is at {{2}}",example:{body_text:[["Dana","10:30"]]}} | URL button {type:"URL",text:"Track",url:"https://x.co/t/{{1}}",example:["https://x.co/t/ABC123"]}. ' +
+      'Without samples Meta rejects the template within seconds as INVALID_FORMAT ("missing text samples") and it can never be used, so Gambot refuses a BODY / URL-button variable without a sample with 400 missing_examples (nothing is created). ' +
+      "The other Meta format rules (a body cannot start or end with a variable, two variables cannot touch, enough fixed text around the variables, limits) are in gambot_template_category_guide → metaTemplateRules; a created template that may still break one returns `formatWarnings`. " +
+      "Creating only SUBMITS the template (PENDING): check Meta's verdict with gambot_get_template (APPROVED / REJECTED). When it is REJECTED read `reason`, `rejectionDetail` and `rejectionRecommendation` (Meta's own words on what to fix), correct it and create it again under a NEW name; the account owner is also e-mailed the reason. " +
       "Components use the full Meta shape and support: a TEXT or media (IMAGE/VIDEO/DOCUMENT) HEADER, a BODY with {{1}} variables, " +
       "a FOOTER, and BUTTONS (QUICK_REPLY / URL / PHONE_NUMBER). " +
       "For a media header you can either put example.header_handle on the HEADER component yourself (upload it first with " +
@@ -562,7 +580,7 @@ export const TOOLS: GambotTool[] = [
       components: z
         .array(z.record(z.any()))
         .describe(
-          "Template components. Examples — " +
+          "Template components. EVERY {{n}} variable needs an example (sample value) or Meta rejects the template. Examples — " +
             'HEADER text: {type:"HEADER",format:"TEXT",text:"Hi {{1}}",example:{header_text:["Dana"]}} | ' +
             'HEADER media: {type:"HEADER",format:"IMAGE",example:{header_handle:["<handle>"]}} | ' +
             'BODY: {type:"BODY",text:"Your order {{1}} shipped",example:{body_text:[["1234"]]}} | ' +
@@ -1736,7 +1754,8 @@ export const TOOLS: GambotTool[] = [
   {
     name: "gambot_create_quote",
     title: "Create quote",
-    description: "Create a price quote. quoteData holds the quote fields (title, items, total, contact…).",
+    description:
+      "Create a price quote. quoteData holds the quote fields (title, items, total, contact…). The quote number (prefix + counter) and the VAT mode default come from the organization's quote settings - read or change them with gambot_get_quote_settings / gambot_update_quote_settings.",
     inputSchema: { quoteData: z.record(z.any()).describe("Quote fields") },
     run: (c, a) => c.post("/quotes", a.quoteData),
   },
@@ -1762,9 +1781,133 @@ export const TOOLS: GambotTool[] = [
   {
     name: "gambot_update_quote",
     title: "Update quote",
-    description: "Update quote fields (partial).",
+    description:
+      "Update quote fields (partial). Changing status (the quote stage) also runs the organization's quote automations on the server: a quote moved to 'sent' moves its linked lead to the 'quote sent' lead stage by default, 'paid' / 'accepted' etc. per the stage's moveLead - see gambot_get_quote_settings -> automation / quoteStages[].moveLead.",
     inputSchema: { quoteId: z.string(), fields: z.record(z.any()) },
     run: (c, a) => c.patch(`/quotes/${encodeURIComponent(a.quoteId)}`, a.fields),
+  },
+  {
+    name: "gambot_get_quote_settings",
+    title: "Quote settings (document + automation)",
+    description:
+      "The organization's QUOTE SETTINGS in full (Settings > Quotes in the app). Returns { saved, settings, automation, quoteStages[], leadStages[] }. " +
+      "settings = the DOCUMENT: logo (logoSet / logoKind / logoUrl; includeLogo=true adds the logo itself, which can be large), primaryColor, company details printed on the quote (companyName = the company name 'חברה בע\"מ', taxId, companyAddress, companyPhone, companyEmail, extraCompanyFields[]), " +
+      "numbering (quotePrefix, nextQuoteNumber, nextQuoteNumberPreview), new-quote defaults (defaultTax %, defaultCurrency, defaultTerms, defaultNotes, footerText, pricesIncludeVatDefault, customerApprovalDefault, enablePaymentLink, discountPresets[], bank details), " +
+      "sections = what a NEW quote shows: sections.notes / terms / shipping / bankDetails / signatureLine / salesperson (איש מכירות = the salesperson's name and details on the quote) each { enabled = the section exists in the quote editor, showByDefault = it is switched on for a new quote }, customSections[], quoteColumns (renamed / hidden columns, custom columns), " +
+      "and the automation switches in their stored form (autoMarkSentOnSend, autoMoveLeadOnSend*, autoMoveLeadOnSignature*, autoMoveLeadOnApproved*, autoMoveLeadOnPaid*). " +
+      "automation = the EFFECTIVE behaviour with defaults applied - trust this, not the raw switches (an organization that never opened the screen still gets the defaults): " +
+      "markQuoteSentOnSend (true = sending a draft quote moves it to the 'sent' stage; DEFAULT ON in every organization), " +
+      "moveLeadWhenQuoteSent { enabled, leadStageId, leadStageName, source } (the linked lead moves to the lead stage 'quote sent' / נשלחה הצעת מחיר; DEFAULT ON in every organization; source = default | stage-setting | legacy-setting | default-no-quote-stage | no-sent-stage), " +
+      "moveLeadWhenSentForSignature, moveLeadWhenCustomerApproves. " +
+      "quoteStages = the kanban stages of a quote [{ id, label, color, visible, moveLead:{ enabled, leadStageId, leadStageName, source }, autoInvoice }] (ids: draft, sent, accepted, awaiting_payment, paid, rejected, expired) and leadStages = the lead stages you can point a moveLead at. " +
+      "The lead is never moved when it is already won / lost, already in the target stage, or (for the default 'sent' move) already further along the pipeline. " +
+      "Promotions, attached PDFs, linked product rows and the catalog also live in this document but are NOT editable here (managedInTheAppOnly): use the app, or gambot_list_catalog / gambot_upsert_catalog_items for the catalog. Change settings with gambot_update_quote_settings.",
+    inputSchema: {
+      includeLogo: z.boolean().optional().describe("true = also return the logo image itself (a data URL, can be ~500 KB). Default false: only whether a logo is set + its URL."),
+    },
+    run: (c, a) => c.get("/quotes/settings", { includeLogo: a.includeLogo ? "true" : undefined }),
+  },
+  {
+    name: "gambot_update_quote_settings",
+    title: "Update quote settings (document + automation)",
+    description:
+      "Change the organization's quote settings. PARTIAL: send only what changes - every other setting (and the promotions / attached PDFs / catalog stored next to them) is left untouched. Strictly validated: an unknown field, an invalid lead stage id, a bad color or an oversized logo is rejected with a clear message (HTTP 400, nothing is saved). " +
+      "Call gambot_get_quote_settings FIRST - it lists the current values, the valid lead stage ids (leadStages) and the quote stages. Returns { changed[], warnings[], settings } (the settings after the update, same shape as the get). " +
+      "DOCUMENT: logo = an https:// URL of a public PNG / JPEG / GIF / WEBP image (max 400 KB; it is downloaded and stored, private/internal hosts are refused) or '' to remove it; companyName ('חברה בע\"מ'), taxId, companyAddress, companyPhone, companyEmail, extraCompanyFields (REPLACES the list), primaryColor (#hex). " +
+      "sections.salesperson = show the salesperson (איש מכירות) on the quote: { enabled:true, showByDefault:true } shows it on every new quote; the same shape works for notes, terms, shipping, bankDetails, signatureLine. " +
+      "AUTOMATION (these are DEFAULT ON in every organization, so you only need to write them to change or switch them off): " +
+      "autoMarkSentOnSend (a sent draft quote moves to the 'sent' stage) and stageMoveLead { sent: { enabled:true, stageId:'<lead stage id>' } } = when a quote reaches the 'sent' stage its linked lead moves to that lead stage (default: the lead stage 'quote sent' / נשלחה הצעת מחיר; enabled:false turns the lead move off). " +
+      "stageMoveLead works for every quote stage id (sent, accepted, awaiting_payment, paid, rejected, expired, or a custom stage) - e.g. { rejected: { enabled:true, stageId:'lost' } }; 'paid' maps to autoMoveLeadOnPaid* (default ON -> the won stage). " +
+      "autoMoveLeadOnSignature / autoMoveLeadOnApproved (+ ...StageId) = lead moves when a quote is sent for e-signature / approved by the customer (off by default). " +
+      "A lead that is already won / lost or already in the target stage is never moved. Numbering: nextQuoteNumber lower than the current one can re-issue used numbers (a warning is returned). " +
+      "NOT editable here: promotions, attached PDFs, linked product rows and catalog items (the app / the catalog tools).",
+    inputSchema: {
+      logo: z.string().optional().describe("Company logo: https URL of a public PNG/JPEG/GIF/WEBP (max 400 KB), or '' to remove."),
+      primaryColor: z.string().optional().describe("Accent color of the quote document, #rrggbb."),
+      companyName: z.string().optional().describe("Company name printed on the quote (e.g. 'חברה בע\"מ'). Max 200."),
+      taxId: z.string().optional().describe("Company tax / VAT id (ח.פ / עוסק מורשה) printed on the quote."),
+      companyAddress: z.string().optional(),
+      companyPhone: z.string().optional(),
+      companyEmail: z.string().optional(),
+      extraCompanyFields: z
+        .array(z.object({ id: z.string().optional(), label: z.string(), value: z.string() }))
+        .max(10)
+        .optional()
+        .describe("Extra lines under the company details, e.g. { label: 'מס׳ תיק ניכויים', value: '...' }. REPLACES the whole list (max 10)."),
+      quotePrefix: z.string().optional().describe("Number prefix including its separator, e.g. 'Q-' -> Q-001. Max 20."),
+      nextQuoteNumber: z.number().int().min(1).optional().describe("The counter of the next quote."),
+      defaultTax: z.number().min(0).max(100).optional().describe("Default VAT percent for new quotes."),
+      defaultCurrency: z.string().optional().describe("ISO currency code: ILS, USD, EUR, GBP..."),
+      defaultTerms: z.string().optional().describe("Default terms text of new quotes (max 4000)."),
+      defaultNotes: z.string().optional().describe("Default notes text of new quotes (max 4000)."),
+      footerText: z.string().optional().describe("Footer line of the quote document (max 500)."),
+      pricesIncludeVatDefault: z.boolean().optional().describe("New quotes start with prices that already include VAT."),
+      customerApprovalDefault: z.boolean().optional().describe("New quotes ask the customer for approval by default."),
+      enablePaymentLink: z.boolean().optional().describe("Show a payment link on the quote."),
+      discountPresets: z
+        .array(z.object({ label: z.string(), value: z.number().min(0), type: z.enum(["percent", "fixed"]).optional() }))
+        .max(30)
+        .optional()
+        .describe("Quick discounts offered in the quote editor. REPLACES the list (max 30)."),
+      defaultBankName: z.string().optional(),
+      defaultBranchNumber: z.string().optional(),
+      defaultAccountNumber: z.string().optional(),
+      defaultAccountName: z.string().optional(),
+      sections: z
+        .object({
+          notes: sectionFlags.optional(),
+          terms: sectionFlags.optional(),
+          shipping: sectionFlags.optional(),
+          bankDetails: sectionFlags.optional(),
+          signatureLine: sectionFlags.optional(),
+          salesperson: sectionFlags.optional().describe("איש מכירות: the salesperson's name and details on the quote."),
+        })
+        .strict()
+        .optional()
+        .describe("What a quote shows. Only the sections / flags you send change."),
+      customSections: z
+        .array(z.object({ id: z.string().optional(), label: z.string(), icon: z.string().optional(), enabled: z.boolean().optional(), showByDefault: z.boolean().optional() }))
+        .max(20)
+        .optional()
+        .describe("Your own sections of the quote. REPLACES the list (max 20)."),
+      quoteColumns: z
+        .object({
+          labels: z.object({ description: z.string().optional(), qty: z.string().optional(), unitPrice: z.string().optional(), total: z.string().optional() }).strict().optional().describe("Rename columns."),
+          hide: z.object({ qty: z.boolean().optional(), unitPrice: z.boolean().optional() }).strict().optional().describe("Hide the quantity / unit price column."),
+          productText: z.enum(["collapsed", "name", "stacked", "both"]).optional().describe("How the product name + description show in a line."),
+          custom: z.array(z.object({ id: z.string().optional(), label: z.string(), type: z.enum(["text", "number"]).optional() })).max(10).optional().describe("Extra columns. REPLACES the list (max 10)."),
+        })
+        .strict()
+        .optional(),
+      autoMarkSentOnSend: z.boolean().optional().describe("A sent draft quote moves to the 'sent' stage. DEFAULT true in every organization."),
+      stageMoveLead: z
+        .record(z.object({ enabled: z.boolean(), stageId: leadStageId.describe("A lead stage id from gambot_get_quote_settings -> leadStages ('' = none).") }).strict())
+        .optional()
+        .describe("Per quote stage id: when a quote reaches the stage, move its linked lead. e.g. { sent: { enabled: true, stageId: 'quote_sent' } } (the default), { sent: { enabled: false, stageId: '' } } to turn it off."),
+      kanbanStages: z
+        .array(
+          z.object({
+            id: z.string(),
+            label: z.string().optional(),
+            color: z.string().optional(),
+            visible: z.boolean().optional(),
+            moveLead: z.object({ enabled: z.boolean(), stageId: leadStageId }).strict().optional(),
+            autoInvoice: z.object({ enabled: z.boolean(), docType: z.enum(["combined", "tax_invoice", "receipt", "transaction"]).optional() }).strict().optional(),
+          })
+        )
+        .max(20)
+        .optional()
+        .describe("The complete list of quote stages (REPLACES it; keep the id of every existing stage - omitted properties keep their stored value). For just the lead moves prefer stageMoveLead."),
+      autoMoveLeadOnSignature: z.boolean().optional().describe("Move the lead when a quote is sent for e-signature."),
+      autoMoveLeadOnSignatureStageId: leadStageId,
+      autoMoveLeadOnApproved: z.boolean().optional().describe("Move the lead when the customer approves the quote."),
+      autoMoveLeadOnApprovedStageId: leadStageId,
+      autoMoveLeadOnPaid: z.boolean().optional().describe("Move the lead when the quote is paid. DEFAULT true -> the won stage."),
+      autoMoveLeadOnPaidStageId: leadStageId,
+      autoMoveLeadOnSend: z.boolean().optional().describe("LEGACY (applied by the quote editor, not the server). Prefer stageMoveLead.sent."),
+      autoMoveLeadOnSendStageId: leadStageId,
+    },
+    run: (c, a) => c.patch("/quotes/settings", a),
   },
 
   // -- Catalog (products / services), stock and website scan ------------------------------------------------
@@ -1960,7 +2103,7 @@ export const TOOLS: GambotTool[] = [
     description:
       "Issue a DRAFT accounting document — locks it and assigns the official sequential document number (IRREVERSIBLE; confirm with the user first). " +
       "Runs the same pipeline as the app: content validation (billing documents need ≥1 item), the legal Tax Authority guard and an automatic allocation number (מספר הקצאה) " +
-      "for tax_invoice / combined above the statutory threshold (₪15,000 in 2026, ₪10,000 in 2027, ₪5,000 from 2028). " +
+      "for tax_invoice / combined whose net amount exceeds the statutory threshold (fixed by law, ₪5,000 since 1.6.2026 - gambot_get_invoice_settings -> allocationThreshold). " +
       "If the org is not connected to the Tax Authority you get error `allocation_required` — a human must connect it in Settings → Invoice settings → Tax Authority. " +
       "Returns { documentNumber, status, publicUrl (customer-facing view/download link), allocation }. To create AND issue in one call use gambot_create_accounting_document.",
     inputSchema: { invoiceId: z.string() },
@@ -1968,12 +2111,81 @@ export const TOOLS: GambotTool[] = [
   },
   {
     name: "gambot_get_invoice_settings",
-    title: "Get invoice settings / readiness",
+    title: "Invoice settings: document, numbering, readiness, automation",
     description:
-      "Read what this organization is set up for BEFORE issuing documents: business details configured, VAT rate, Tax Authority connection (allocation numbers), " +
-      "allocation threshold, the next official document number per type, copy-recipient emails and the supported document types.",
-    inputSchema: {},
-    run: (c) => c.get("/invoices/settings"),
+      "The organization's INVOICE (accounting document) SETTINGS in full (Settings > Invoices in the app) - read it BEFORE issuing documents and before changing anything. " +
+      "Returns { saved, settings, numbering, readiness, automation, taxAuthority, managedInTheAppOnly } plus the older top-level fields (businessDetailsConfigured, companyName, taxId, vatRate, allocationThreshold, taxAuthorityConnected, nextDocumentNumbers, supportedDocTypes, orgContactEmail, docCopyEmails). " +
+      "settings = the DOCUMENT and its defaults: business details printed on every document (companyName, taxId, companyAddress, companyPhone, companyEmail), design (logoSet / logoUrl - includeImages=true adds the logo and the signature images themselves, which can be large; primaryColor; template classic|modern|minimal; slogan; signatureSet + signatureName + showSignature; footerText), bank details (bankName, bankBranch, bankAccount, bankAccountHolder), vatRate, defaultTerms, defaultNotes, " +
+      "orgContactName / orgContactEmail / docCopyEmails (who gets an INTERNAL copy of every document), accountantName / accountantEmail, and the monthly report (monthlyReportEnabled, monthlyReportDocTypes, monthlyReportExtraEmails). " +
+      "numbering.docTypes = per document type the prefix, digits, next counter and nextNumber (e.g. INV-00057): each type has its OWN sequence; source = saved | partial | not-saved (a type without a saved series is issued with the fallback prefix INV - see readiness.warnings). " +
+      "readiness = { canIssueDocuments (false until companyName is set), canIssueAllocationRequiredDocuments (needs the Tax Authority connection), blocking[], recommended[] (taxId, address, logo), warnings[] } - if readiness blocks, tell the user what a human must do in the app instead of retrying. " +
+      "automation = the EFFECTIVE behaviour, in plain words: alwaysOnWhenIssuing (official number, allocation number above the legal threshold, payment tracking, the 'accounting document' trigger and invoice.issued webhook), internalCopies (recipients), autoIssueSources (which quote stage / order status / clearing payment / Botomation / API call create documents and with what defaults), monthlyReport, accountant, crmLinks (how documents relate to leads / quotes / payments) and defaultsInEveryOrganization. " +
+      "Some switches are stored by the screen but NOT acted on yet (autoSendToAccountant, autoSendToAccountantOnIssue, monthlyReportDay) - the automation block says so; never promise a customer something marked active:false. " +
+      "Change settings with gambot_update_invoice_settings. The Tax Authority connection, the allocation threshold (fixed by law) and the catalog are not editable through the API.",
+    inputSchema: {
+      includeImages: z.boolean().optional().describe("true = also return the logo and the signature images themselves (data URLs, can be hundreds of KB). Default false: only whether they are set + the logo URL."),
+    },
+    run: (c, a) => c.get("/invoices/settings", { includeImages: a.includeImages ? "true" : undefined }),
+  },
+  {
+    name: "gambot_update_invoice_settings",
+    title: "Update invoice settings (document, numbering, copies, accountant)",
+    description:
+      "Change the organization's invoice settings. PARTIAL: send only what changes - every other field of the settings document is left untouched. Strictly validated: an unknown field, a bad e-mail / color / template / prefix or an oversized image is rejected with a clear message (HTTP 400, nothing is saved). " +
+      "Call gambot_get_invoice_settings FIRST. Returns { changed[], warnings[], settings } (the settings after the update, same shape as the get) - read the warnings. " +
+      "Changes affect NEW documents; a document keeps the design and details it was created with. " +
+      "DOCUMENT: companyName, taxId, companyAddress, companyPhone, companyEmail; logo / signature = an https:// URL of a public PNG / JPEG / GIF / WEBP (max 400 KB, downloaded and stored, private hosts refused) or a data URL, '' removes it; primaryColor (#hex); template classic | modern | minimal; slogan; signatureName; showSignature; footerText; bankName / bankBranch / bankAccount / bankAccountHolder; vatRate (0-100); defaultTerms; defaultNotes. " +
+      "NUMBERING: counters = { '<docType>': { prefix?, digits?, next? } } (docTypes: order, work_order, delivery_note, return_note, tax_invoice, combined, receipt, transaction, credit_invoice, credit_receipt, purchase_order). Prefix 1-6 characters A-Z/0-9, digits 1-8. Israeli tax documents must be numbered sequentially: LOWERING next is refused unless you also send confirmLowerNumbering=true (only for a number typed by mistake, when nothing was issued with it); RAISING next skips numbers (use only when those numbers were issued elsewhere - a migration). " +
+      "COPIES & ACCOUNTANT: orgContactName / orgContactEmail / docCopyEmails (array, REPLACES the list, max 20) = who gets an internal copy of every document sent to a customer; accountantName / accountantEmail; monthlyReportEnabled (the accountant, the org contact and monthlyReportExtraEmails then get a monthly report of the previous month's documents, sent on the 26th), monthlyReportDocTypes (array of doc types, [] = the default set), monthlyReportExtraEmails (array). " +
+      "autoSendToAccountant / autoSendToAccountantOnIssue and monthlyReportDay are saved like the screen does but nothing acts on them yet (a warning says so). " +
+      "NOT editable here: the Tax Authority connection (a human connects it in the app), the allocation threshold (fixed by law), the product catalog, and quote numbering (gambot_update_quote_settings).",
+    inputSchema: {
+      companyName: z.string().optional().describe("Business name printed on every document (e.g. 'חברה בע\"מ'). Required before any document can be issued. Max 200."),
+      taxId: z.string().optional().describe("Business id (ח.פ / עוסק מורשה / ת.ז) printed on every tax document."),
+      companyAddress: z.string().optional(),
+      companyPhone: z.string().optional(),
+      companyEmail: z.string().optional(),
+      logo: z.string().optional().describe("Logo: https URL of a public PNG/JPEG/GIF/WEBP (max 400 KB) or a data URL, or '' to remove."),
+      signature: z.string().optional().describe("Signature image (same rules as logo), or '' to remove."),
+      signatureName: z.string().optional().describe("Name printed under the signature."),
+      showSignature: z.boolean().optional().describe("Print the signature on documents. Default true."),
+      primaryColor: z.string().optional().describe("Accent color of the documents, #rrggbb."),
+      template: z.enum(["classic", "modern", "minimal"]).optional().describe("Document layout."),
+      slogan: z.string().optional(),
+      footerText: z.string().optional().describe("Footer line of the documents (max 500)."),
+      bankName: z.string().optional(),
+      bankBranch: z.string().optional(),
+      bankAccount: z.string().optional(),
+      bankAccountHolder: z.string().optional(),
+      vatRate: z.number().min(0).max(100).optional().describe("VAT percent for new documents (18 by default)."),
+      defaultTerms: z.string().optional().describe("Default terms text of new documents (max 4000)."),
+      defaultNotes: z.string().optional().describe("Default notes text of new documents (max 4000)."),
+      counters: z
+        .record(
+          z
+            .object({
+              prefix: z.string().optional().describe("1-6 characters, A-Z / 0-9 (upper-cased), e.g. INV."),
+              digits: z.number().int().min(1).max(8).optional().describe("Zero-padding of the number."),
+              next: z.number().int().min(1).optional().describe("The next number to issue. Lowering it needs confirmLowerNumbering=true."),
+            })
+            .strict()
+        )
+        .optional()
+        .describe("Numbering per document type, e.g. { credit_invoice: { prefix: 'CRI', digits: 5, next: 1 } }. Only the fields you send change; a type that has no series yet gets a complete one."),
+      confirmLowerNumbering: z.boolean().optional().describe("Required to LOWER a next number (re-using numbers is a tax-law problem). Do not send it unless the user confirmed."),
+      orgContactName: z.string().optional(),
+      orgContactEmail: z.string().optional().describe("Always gets an internal copy of every document sent to a customer. '' clears it."),
+      docCopyEmails: z.array(z.string()).max(20).optional().describe("Extra recipients of an internal copy of every document (REPLACES the list)."),
+      accountantName: z.string().optional(),
+      accountantEmail: z.string().optional().describe("The accountant (receives the monthly report). '' clears it."),
+      monthlyReportEnabled: z.boolean().optional().describe("Send the monthly documents report on the 26th (default off)."),
+      monthlyReportDocTypes: z.array(z.string()).optional().describe("Document types in the monthly report ([] = default: tax_invoice, credit_invoice, combined, receipt, credit_receipt)."),
+      monthlyReportExtraEmails: z.array(z.string()).max(20).optional().describe("More recipients of the monthly report (REPLACES the list)."),
+      monthlyReportDay: z.number().int().min(1).max(28).optional().describe("Stored like the screen does, but the job sends on the 26th for every organization."),
+      autoSendToAccountant: z.boolean().optional().describe("Stored like the screen does; nothing acts on it yet."),
+      autoSendToAccountantOnIssue: z.boolean().optional().describe("Stored like the screen does; nothing acts on it yet."),
+    },
+    run: (c, a) => c.patch("/invoices/settings", a),
   },
   {
     name: "gambot_create_accounting_document",
@@ -2783,14 +2995,19 @@ export const TOOLS: GambotTool[] = [
       "The Gambot AI agent is the botomation named \"GAMBOT AI AGENT\" (role gambot_ai); its own human-intervention cancel is \"ביטול בוט AI בהתערבות אנושית\" " +
       "(role human_intervention_cancel; not part of a sourceFlowId package) - see the Gambot AI section of the server instructions. " +
       "WHO BUILT IT: builtBy = gambot_default (built-in helper, leave it) | gambot_ai_agent | gambot_website_menu | gambot_other (Gambot built it - it may already be answering customers) | mcp | api (built through this API) | user (built in the app); createdBy and sourceNote add detail. " +
-      "DOUBLE REPLIES: an active item's overlap lists the other ACTIVE bots that would answer the same customer message, and the top-level warnings[] (code AI_OVERLAP) names each pair - tell the user which two bots would both answer and let them choose which one stays on (never switch the AI agent or another existing bot off yourself).",
+      "WHAT EACH BOT ANSWERS: triggersOn (e.g. message contains \"menu\", any message) - read it for EVERY bot before you build one: other agents (another chat session, another assistant, a colleague's) and the app may already have built bots in this account (builtBy mcp / api / user). " +
+      "DOUBLE REPLIES (every ACTIVE bot whose trigger matches fires - they do not take turns): an active item's overlap (the AI agent vs a bot) and botOverlap (two bots) list the other ACTIVE bots that would answer the same customer message, and the top-level warnings[] (code AI_OVERLAP = AI agent + bot, BOT_OVERLAP = two bots, with each bot's triggersOn / builtBy) names each pair - tell the user which bots would both answer and let them choose: keep both, merge them into ONE bot (gambot_update_bot) or turn one off (never switch the AI agent or another existing bot off yourself). " +
+      "BOT THAT NEVER FIRES: invalidOperators / a TRIGGER_INVALID_OPERATOR warning = the trigger uses an operator the engine does not know (e.g. 'not contains' instead of 'does not contain'): that condition is never met, so the bot looks fine but never answers - fix the operator with gambot_update_bot. " +
+      "FROZEN AI: the top-level `frozen` (present when an item has trialCapLocked=true) = the AI agent is FROZEN because the free trial's 100 AI replies are used up and no card is on file (it answers nobody, and cannot be switched on) - give the user frozen.paymentUrl (the add-card page of THIS organization; the card is typed there, never in the chat; gambot_create_payment_link gives the same kind of link) and tell them to add a payment method; the AI returns by itself once the paid plan starts. Do NOT rebuild it as keyword bots.",
     inputSchema: { botsOnly: z.boolean().optional() },
     run: (c, a) => c.get("/bots", { botsOnly: a.botsOnly }),
   },
   {
     name: "gambot_get_bot",
     title: "Get bot",
-    description: "Get a single bot/automation with its full step definition (trigger + actions).",
+    description:
+      "Get a single bot/automation with its full step definition (trigger + actions). " +
+      "For the AI agent FROZEN by the free trial's AI allowance (trialCapLocked=true, status inactive) the response message says so and carries the add-card link of this organization - give that link to the user (do not rebuild the AI as keyword bots, do not switch it).",
     inputSchema: { botId: z.string() },
     run: (c, a) => c.get(`/bots/${encodeURIComponent(a.botId)}`),
   },
@@ -2838,6 +3055,10 @@ export const TOOLS: GambotTool[] = [
       "Create a bot that automatically replies to an incoming WhatsApp message. Trigger on specific keyword(s) " +
       "(matchType 'equals' or 'contains') or on ANY incoming message (anyMessage=true). The reply is an approved " +
       "template (replyTemplateName) or free text (replyText — only delivers inside the 24h service window). " +
+      "⚠️ MATCHING IS EXACT AND CASE-SENSITIVE: 'equals' = the WHOLE message is exactly the keyword (same letter case, no extra space or punctuation: 'меню' ≠ 'Меню' ≠ 'Меню!'); " +
+      "'contains' = the keyword appears inside the message with the same letter case. List EVERY spelling real customers type in keywords[] (ONE bot, one row of chips) - look at the real messages first (gambot_get_conversation_messages). " +
+      "⚠️ ONE BOT PER KEYWORD / QUESTION IS THE WRONG PATTERN: every ACTIVE bot whose trigger matches fires (only the AI agent steps aside), so many keyword bots = double replies; the questions of one conversation are ONE bot " +
+      "(gambot_create_bot with switchCase, or the menu bot). Never use this (or anyMessage=true) to REPLACE the AI agent: if the AI 'stopped answering' on a free trial its 100 replies are used up (trialCapLocked in gambot_list_bots) - the fix is a saved card, see the server instructions. " +
       "── OPTIONAL ENHANCEMENTS (regular/free-text replies only — full parity with the visual Bot Builder): " +
       "• contextCheck: verify the incoming reply is on-topic before advancing ('בדיקת הקשר') — pass contextPrompt to " +
       "define what counts as in-context (auto-defaulted if omitted). " +
@@ -3029,7 +3250,8 @@ export const TOOLS: GambotTool[] = [
       "THE AI BOT: to switch the Gambot AI agent off (or on) pass the botId of the botomation named \"GAMBOT AI AGENT\" (role gambot_ai in gambot_list_bots) with includePackage=false - that is the on/off switch of the AI answering. " +
       "It does not delete the AI's knowledge. Leave the \"ביטול בוט AI בהתערבות אנושית\" botomation (human-intervention cancel of the AI) ACTIVE - it is what stops the AI when a human replies. " +
       "DOUBLE REPLIES (two active bots would answer the same customer message, e.g. the Gambot-built AI agent next to a bot you built): do NOT switch the existing bot off yourself. Tell the user in one sentence which two bots would both answer and let them choose; the only bot you may leave off without asking is the NEW bot you just built yourself. " +
-      "The result has builtBy (who made this bot) and warnings[]: turning a bot ON returns an AI_OVERLAP warning (with the other bots' ids, names, builtBy) when it would now answer the same messages as another active bot - report it to the user, do not ignore it and do not 'solve' it by switching the AI agent off.",
+      "The result has builtBy (who made this bot) and warnings[]: turning a bot ON returns an AI_OVERLAP (AI agent + bot) or BOT_OVERLAP (two bots) warning (with the other bots' ids, names, triggersOn, builtBy) when it would now answer the same messages as another active bot, and TRIGGER_INVALID_OPERATOR when its trigger can never fire - report it to the user, do not ignore it and do not 'solve' it by switching the AI agent off. " +
+      "FROZEN AI: when the free trial's AI replies are used up and no card is on file the AI agent cannot be switched on - the call still succeeds but the result shows status 'inactive', trialCapLocked=true and `frozen` with frozen.paymentUrl (the add-card page of THIS organization): tell the user the AI is frozen and give them that link; saving the card brings the AI back by itself. Do not retry the switch.",
     inputSchema: {
       botId: z.string(),
       status: z.enum(["active", "inactive"]),
@@ -3059,7 +3281,9 @@ export const TOOLS: GambotTool[] = [
     description:
       "Update an EXISTING bot/botomation instead of creating a duplicate. Workflow: gambot_get_bot → change what is needed → send the " +
       "WHOLE bot back here (name, status, isBot, steps[], primaryFlowSettings, …) — the object is replaced, so include every step you want to keep. " +
-      "To only turn it on/off use gambot_set_bot_status. STATUS IS PART OF THE REPLACED OBJECT: send back the bot's CURRENT status exactly as gambot_get_bot returned it (read it just before) - never change it here, and never leave it out; an edit must not switch a bot off.",
+      "To only turn it on/off use gambot_set_bot_status. STATUS IS PART OF THE REPLACED OBJECT: send back the bot's CURRENT status exactly as gambot_get_bot returned it (read it just before) - never change it here, and never leave it out; an edit must not switch a bot off. " +
+      "OPERATORS: a message condition must use one of the engine's operators exactly as spelled - equals, not equals, contains, does not contain, begins with, does not begin with, ends with, does not end with (case-sensitive), is (ignores case), or a yes/no check such as \"Is Any Message?\" (value \"true\"); 'not contains' / 'notEquals' etc. are NOT recognised (the condition would never be met) and the server refuses them (400 INVALID_TRIGGER_OPERATOR). " +
+      "If the AI agent is FROZEN by the free trial's AI allowance the save still succeeds but the bot stays inactive and the result carries `frozen` with the add-card link (frozen.paymentUrl) - give it to the user.",
     inputSchema: {
       botId: z.string().describe("Id of the bot to update (from gambot_list_bots)."),
       bot: z.record(z.any()).describe("The full botomation object (as returned by gambot_get_bot) with your changes."),
@@ -3128,12 +3352,13 @@ export const TOOLS: GambotTool[] = [
       "WHEN THE AI STAYS SILENT (setup tab): ignorePersonalChats (bool) = 'family & friends' protection: when the agent recognises a clearly private conversation it tags the contact \"אישי - לא עסקי\" / \"Personal - Not Business\", " +
       "hands the chat to the owner and sends nothing (on by default in new accounts' agents; the agent's TRIGGER must also exclude that tag - see the Gambot AI section of the server instructions); " +
       "personalChatsTestNumbers (list of phone numbers, any format) = numbers the AI never treats as a private chat - for the owner who tests the agent from a relative's / friend's phone (it does not remove a tag already on the contact); " +
-      "stopOnBot (bool) = rare last-resort guard: the AI decides per message whether the conversation is just grinding water and going nowhere (bot-to-bot, or a person repeating the same thing dozens of times) and then skips that one message; while anything is moving, or in doubt, the agent answers; doNotRespondWhen (text) / resumeAfterValue+resumeAfterUnit / resumeWhenText = silence rules. " +
+      "stopOnBot (bool, ON unless false) = bot-loop guard: the AI decides per message whether ANOTHER BOT (auto-reply, menu, another AI agent) is on the other side AND the conversation is going nowhere, and then the agent stops, hands the chat to a person on the team and sends nothing; while anything is moving, or in doubt, the agent answers; doNotRespondWhen (text) / resumeAfterValue+resumeAfterUnit / resumeWhenText = silence rules. " +
       "SELLING IN THE CHAT (communication + calendar tabs): paymentLinks = { enabled, linkTo:'both'|'contact'|'lead', notifyAfterPaid (default true), afterPaidMessage, items:[{ id, name, amount, vatInclusive (false = amount is BEFORE VAT and VAT is added), payments, meetingMinutes, whenToUse, description }] } lets the AI create a clearing payment link for the customer (the owner fixes the items/prices, the AI only picks the item; needs an active clearing provider in the org settings; the customer gets a WhatsApp message when paid). " +
       "schedulingRequiresPayment (bool, calendar tab; needs paymentLinks.enabled) = the AI books a calendar meeting only after a provider-confirmed payment, one meeting per payment. The conditions for offering it go in botInstructions. " +
       "OTHER TABS (a new account's agent already has most of them - read the tab first, item shapes are in the server instructions): triggers = triggeredActions (automatic actions: tag / status / task / email / WhatsApp / owner change ... on a condition such as conversation_completed or lead_hot); " +
       "pricing = answerPricingQuestions (ON by default), serviceTypes, enableQuoteGeneration (catalog items are managed with gambot_upsert_catalog_items); calendar = connectionId (an id from gambot_list_connections; the owner connects Google / Microsoft in the app) + enableSchedulingFeatures:true, empty connectionId = no calendar; " +
-      "apis = aiHttpTools / apiAgent (external systems); scraping = scrapeSources (live pages to read); database = dbAccessEnabled + dbAccessTables (system data about the contact, ON by default); questionnaire = questionnaireEnabled + questionnaireQuestions; " +
+      "MEETING REMINDERS to the customer (calendar tab): enableWhatsAppReminder + whatsAppReminderInterval / whatsAppReminderUnit (minutes|hours|days) / whatsAppMessageType (regular|template) / whatsAppReminderMessage | whatsAppTemplateConfig = the first reminder; extraWhatsAppReminders = [{ interval, unit, messageType, message | templateConfig }] (max 4, send the whole list) adds more - e.g. 24 hours before AND 1 hour before. They run only while enableWhatsAppReminder is true; a regular message reaches the customer only inside his 24h window, so an early reminder needs messageType 'template' (copy templateConfig from a bot built in the app); a reminder whose moment already passed at booking is skipped; moving / cancelling the meeting moves / cancels all of them. The response carries warnings for these traps. " +
+      "apis = aiHttpTools / apiAgent (external systems); scraping = scrapeSources (live pages or documents to read - a url can be a Google Doc / Sheet, Excel, Word, PDF, CSV; connectionId for a private file); database = dbAccessEnabled + dbAccessTables (system data about the contact, ON by default); questionnaire = questionnaireEnabled + questionnaireQuestions; " +
       "media = images are read and voice notes transcribed BY DEFAULT (enableMediaProcessing / mediaTypeHandling - do not remove); proactive (UI 'מעקב אחרי לקוחות') = enableProActive + proActiveSteps (follow-up sequence) and the stored conversation reminder whatsAppReminder* (do not promise it works until you saw it fire). " +
       "HAND-OFF TO A HUMAN (completion tab): defaultEscalationTeam [{ email, name, transferOwnership, emailNotification }] (a new account: every user with an email, round_robin, email + push), escalationRoutingMode, escalationBehaviorPrompt (WHEN to hand off), handoffRoutingRules, handoffNotifyChannels, handoffTask, handoffAckEnabled/handoffAckMessage. " +
       "When a hand-off condition is met the AI moves the contact's ownership to the chosen team member (transferOwnership), notifies them, and STOPS answering that contact - to give the chat back use gambot_assign_contact_owner(owner:'gambot_ai').",
@@ -3179,7 +3404,9 @@ export const TOOLS: GambotTool[] = [
       "and businessHoursAlternative:{enabled:true,outsideHoursMessage:'...'} for a different text outside business hours. " +
       "• On the botomation itself → primaryFlowSettings:{reminderEnabled:true,reminders:[{afterMinutes,message,action}]} for follow-up reminders. " +
       "Prefer gambot_create_keyword_autoreply / _template_button_autoreply / _menu_bot / _deploy_bot_package for common cases — they expose " +
-      "contextCheck, aiCompose, outsideHoursMessage and reminders as simple params.",
+      "contextCheck, aiCompose, outsideHoursMessage and reminders as simple params. " +
+      "OPERATORS of the trigger's message conditions must be spelled exactly: equals, not equals, contains, does not contain, begins with, does not begin with, ends with, does not end with (case-sensitive), is (ignores case), or a yes/no check such as \"Is Any Message?\" (value \"true\" = any message). " +
+      "Anything else ('not contains', 'notEquals', 'Contains' ...) is never met - the server refuses it (400 INVALID_TRIGGER_OPERATOR).",
     inputSchema: {
       name: z.string(),
       steps: z
@@ -3391,7 +3618,7 @@ export const TOOLS: GambotTool[] = [
       PAYMENT_METHODS_HINT +
       "For a paid account with a card on file (no trial) use gambot_create_paid_account instead. After creating, connect WhatsApp via the returned wabaConnectUrl or gambot_exchange_waba_token.",
     inputSchema: {
-      plan: z.string().optional().describe("Basic / Premium / Enterprise."),
+      plan: z.string().optional().describe("Growth / Pro / Business (default Growth). The older names Basic / Premium / Enterprise are still accepted."),
       currency: z.string().optional().describe("ILS / USD / EUR / GBP."),
       payEach: z.enum(["monthly", "yearly"]).optional(),
       useCoexisting: z.boolean().optional().describe("Use an existing WhatsApp Business number (coexistence)."),
@@ -3420,7 +3647,7 @@ export const TOOLS: GambotTool[] = [
       "This card is the GAMBOT subscription card only - the customer STILL has to add the separate Meta payment method for the WhatsApp account (required before any template is sent; no API for it). " + PAYMENT_METHODS_HINT +
       COMPANY_URL_HINT,
     inputSchema: {
-      plan: z.string().optional().describe("Basic / Premium / Enterprise."),
+      plan: z.string().optional().describe("Growth / Pro / Business (default Growth). The older names Basic / Premium / Enterprise are still accepted."),
       currency: z.string().optional(),
       payEach: z.enum(["monthly", "yearly"]).optional(),
       useCoexisting: z.boolean().optional(),
@@ -3589,8 +3816,9 @@ export const TOOLS: GambotTool[] = [
       "Use this to POLL after create-trial (Meta Embedded Signup finishes in the browser, not in the agent). Returns " +
       "{ accountCreated, cardOnFile, wabaConnected, status (not_found|account_created|connected), aiBot, wabaConnectUrl, paymentUrl, paymentMethods, nextStep }. " +
       "cardOnFile is the GAMBOT subscription card only - it does NOT tell you whether the Meta payment method of the WhatsApp account exists (that one is required to send templates and only the customer can add it: paymentMethods.metaVideoUrl); never say 'fully set up' because cardOnFile is true. " +
-      "aiBot = the AI bot Gambot built from the website given at signup: { state: on | off | building | not_built, hasWebsite, note, heldReason? }. " +
+      "aiBot = the AI bot Gambot built from the website given at signup: { state: on | off | frozen | building | not_built, hasWebsite, note, heldReason? }. " +
       "on = it is switched on and answering; off = built but kept OFF (site not provably the business's own, or too little content - the owner switches it on in the app); " +
+      "frozen = the free trial's 100 AI replies are used up and no card is on file: it answers nobody and cannot be switched on - give the customer paymentUrl to add a payment method (the paid plan starts and the AI comes back by itself); " +
       "building = the background scan is still running (poll again in a few minutes); not_built = no website was given, so there is no AI bot. Tell the customer the state and the note. If aiBot is missing from the response, do not claim anything about the bot being on or off. " +
       "WHAT GAMBOT SENDS BY ITSELF after signup (so you can tell the customer what to expect; these are WhatsApp messages from Gambot's own number to the contact person's phone, in Hebrew for a 972 number and English for any other): " +
       "while status is account_created (WhatsApp not connected yet) onboarding reminders at ~1 hour, the next day 18:30, day 3 10:00 and day 7 10:00 (the last), which stop as soon as WhatsApp connects; " +
@@ -4367,30 +4595,39 @@ for (const t of TOOLS) {
       ),
   };
   t.description +=
-    " ── BEFORE CREATING: look at the existing bots (this tool also returns `existingBotsBefore`, each with builtBy - who made it; bots Gambot built at signup may already be answering customers); if a matching bot exists, update/enable it instead (gambot_update_bot / gambot_set_bot_status). Duplicates (same name, or same active trigger) are rejected with DUPLICATE_BOT. " +
-    "AFTER CREATING: if data.warnings[] has an AI_OVERLAP item, the new bot would answer the same messages as another active bot (e.g. the AI agent) - the customer would get TWO replies; tell the user which two bots would both answer and let them decide which one stays on - do NOT switch the AI agent or another existing bot off yourself (you may leave the NEW bot you just created inactive).";
+    " ── BEFORE CREATING: look at the existing bots (this tool also returns `existingBotsBefore`, each with builtBy - who made it, triggersOn - what it answers, and overlap / botOverlap; bots Gambot built at signup, another agent session or the app may already be answering customers); if a matching bot exists, update/enable it instead (gambot_update_bot / gambot_set_bot_status). Duplicates (same name, or same active trigger) are rejected with DUPLICATE_BOT. " +
+    "AFTER CREATING: if data.warnings[] has an AI_OVERLAP (AI agent + bot) or BOT_OVERLAP (two bots) item, the new bot would answer the same messages as another active bot - the customer would get TWO replies; tell the user which bots would both answer and let them decide: keep both, merge them into one bot, or turn one off - do NOT switch the AI agent or another existing bot off yourself (you may leave the NEW bot you just created inactive). " +
+    "If the account's AI agent is FROZEN (the response has `frozenAiAgent`, existingBotsBefore items with trialCapLocked=true) give the user frozenAiAgent.paymentUrl to add a payment method - never rebuild the AI as keyword bots.";
   const original = t.run;
   t.run = async (c, a) => {
     let existing: Array<Record<string, unknown>> | undefined;
+    let frozenAiAgent: unknown;
     try {
       const res: any = await c.get("/bots");
       const items: any[] = res?.data?.items ?? res?.items ?? [];
+      frozenAiAgent = res?.data?.frozen ?? undefined;
       existing = items.slice(0, 100).map((b) => ({
         id: b.id,
         name: b.name,
         status: b.status,
         role: b.role,
         triggerKind: b.triggerKind,
+        triggersOn: b.triggersOn ?? undefined,
         sourceFlowId: b.sourceFlowId,
         builtBy: b.builtBy,
         overlap: b.overlap ?? undefined,
+        botOverlap: b.botOverlap ?? undefined,
+        invalidOperators: b.invalidOperators ?? undefined,
+        trialCapLocked: b.trialCapLocked ? true : undefined,
       }));
       if (items.length > 100) existing.push({ note: `${items.length - 100} more bots not shown — call gambot_list_bots for all.` });
     } catch {
       /* the state snapshot is best-effort; the server-side duplicate guard still applies */
     }
     const result: any = await original(c, a);
-    return existing && result && typeof result === "object" ? { ...result, existingBotsBefore: existing } : result;
+    return existing && result && typeof result === "object"
+      ? { ...result, existingBotsBefore: existing, ...(frozenAiAgent ? { frozenAiAgent } : {}) }
+      : result;
   };
 }
 
