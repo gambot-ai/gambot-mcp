@@ -895,3 +895,104 @@ test('errors.md lists every account / limit answer an agent can get', () => {
     assert.ok(errors.includes('`' + code + '`'), `errors.md must list ${code}`);
   }
 });
+
+// ── Buttons / list messages and the tap that comes back through the webhook ──────────────────────
+test('interactive messages: both tools post to /messages/send-interactive with their kind, send only what the caller gave, and are plain writes', async () => {
+  const { c, calls } = recordingClient();
+  await tool('gambot_send_buttons').run(c, { to: '972501234567', text: 'Confirm?', buttons: [{ id: 'yes', title: 'Yes' }, { title: 'No' }], footer: 'Gambot' });
+  await tool('gambot_send_list').run(c, { to: '972501234567', text: 'Pick a time', listButton: 'Times', rows: [{ id: 't10', title: '10:00', description: 'Morning' }, { title: '11:00' }] });
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(call.method, 'POST');
+    assert.equal(call.path, '/messages/send-interactive');
+  }
+  assert.equal(calls[0].body.kind, 'buttons');
+  assert.deepEqual(calls[0].body.buttons, [{ id: 'yes', title: 'Yes' }, { title: 'No' }]);
+  assert.equal(calls[1].body.kind, 'list');
+  assert.equal(calls[1].body.listButton, 'Times');
+  assert.equal(calls[1].body.rows.length, 2);
+  // fields the caller did not give are undefined, so JSON.stringify drops them: the backend sees exactly what was asked
+  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(calls[0].body))).sort(), ['buttons', 'footer', 'kind', 'text', 'to']);
+  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(calls[1].body))).sort(), ['kind', 'listButton', 'rows', 'text', 'to']);
+  for (const n of ['gambot_send_buttons', 'gambot_send_list']) {
+    assert.equal(TOOLS.filter((t) => t.name === n).length, 1, `${n} must be registered exactly once`);
+    assert.equal(inferAnnotations(n).readOnlyHint, false, `${n} sends a message: not read-only`);
+    assert.equal(inferAnnotations(n).destructiveHint, false, n);
+  }
+});
+
+test('interactive messages: the input schemas accept the documented shapes and reject what WhatsApp can never send', () => {
+  const buttons = z.object(tool('gambot_send_buttons').inputSchema);
+  assert.doesNotThrow(() => buttons.parse({ to: '972501234567', text: 'Hi', buttons: [{ title: 'A' }, { title: 'B', id: 'b' }, { title: 'C' }], header: { text: 'Header' }, footer: 'Foot' }));
+  assert.doesNotThrow(() => buttons.parse({ to: '972501234567', text: 'Hi', buttons: [{ title: 'A' }], header: { type: 'image', url: 'https://example.com/a.png' } }));
+  assert.throws(() => buttons.parse({ to: '1', text: 'Hi', buttons: [] }), 'at least one button');
+  assert.throws(() => buttons.parse({ to: '1', text: 'Hi', buttons: [{ title: 'A' }, { title: 'B' }, { title: 'C' }, { title: 'D' }] }), 'max 3 buttons');
+  assert.throws(() => buttons.parse({ to: '1', text: 'Hi', buttons: [{ id: 'x' }] }), 'a button needs a title');
+  assert.throws(() => buttons.parse({ to: '1', text: 'Hi', buttons: [{ title: 'A' }], header: { type: 'gif' } }), 'unknown header type');
+  const list = z.object(tool('gambot_send_list').inputSchema);
+  assert.doesNotThrow(() => list.parse({ to: '1', text: 'Pick', rows: [{ title: 'One', description: 'First', id: 'one' }, { title: 'Two' }] }));
+  assert.doesNotThrow(() => list.parse({ to: '1', text: 'Pick', listButton: 'Menu', sections: [{ title: 'Hair', rows: [{ title: 'Cut' }] }, { title: 'Nails', rows: [{ title: 'Gel' }] }] }));
+  assert.throws(() => list.parse({ to: '1', text: 'Pick', rows: [] }), 'a list needs a row');
+  assert.throws(() => list.parse({ to: '1', text: 'Pick', rows: Array.from({ length: 11 }, (_, i) => ({ title: 'R' + i })) }), 'max 10 rows');
+  assert.throws(() => list.parse({ to: '1', text: 'Pick', rows: [{ description: 'no title' }] }), 'a row needs a title');
+});
+
+test('interactive messages: the webhook test tool can ask for a sample tap and sends nothing extra otherwise', async () => {
+  const { c, calls } = recordingClient();
+  await tool('gambot_test_webhook').run(c, { interaction: 'list_reply' });
+  await tool('gambot_test_webhook').run(c, {});
+  assert.equal(calls[0].path, '/webhooks/test');
+  assert.equal(JSON.parse(JSON.stringify(calls[0].body)).interaction, 'list_reply');
+  assert.equal('interaction' in JSON.parse(JSON.stringify(calls[1].body)), false);
+  const schema = z.object(tool('gambot_test_webhook').inputSchema);
+  for (const k of ['button_reply', 'list_reply', 'template_button']) assert.doesNotThrow(() => schema.parse({ interaction: k }), k);
+  assert.throws(() => schema.parse({ interaction: 'swipe' }), 'unknown tap kind');
+});
+
+test('interactive messages: the instructions, tool descriptions and docs teach the 24h window, the strict limits and how the answer comes back', () => {
+  const server = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+  assert.match(server, /BUTTONS \/ LIST/);
+  assert.match(server, /gambot_send_buttons/);
+  assert.match(server, /gambot_send_list/);
+  assert.match(server, /invalid_interactive/);
+  assert.match(server, /interaction\.id/);
+  assert.match(server, /HTTP response of the webhook is NOT sent to the customer/);
+  for (const n of ['gambot_send_buttons', 'gambot_send_list']) {
+    const d = tool(n).description;
+    assert.match(d, /24-hour/, n);
+    assert.match(d, /conversation_closed/, n);
+    assert.match(d, /invalid_interactive/, n);
+    assert.match(d, /gambot_register_webhook/, n);
+    assert.match(d, /interaction/, n);
+    assert.match(d, /gambot_send_template/, n);
+    assert.match(d, /gambot_test_webhook/, n);
+  }
+  const reg = tool('gambot_register_webhook').description;
+  assert.match(reg, /TAPS ON BUTTONS \/ LISTS/);
+  for (const k of ['button_reply', 'list_reply', 'template_button', 'contextMessageId', 'interaction.id']) assert.ok(reg.includes(k), `gambot_register_webhook must describe ${k}`);
+  assert.match(reg, /NOT sent to the customer/);
+  assert.match(tool('gambot_test_webhook').description, /interaction='button_reply'/);
+  const doc = (f) => readFileSync(new URL('../skills/gambot-whatsapp/references/' + f, import.meta.url), 'utf8');
+  assert.match(doc('messages.md'), /send-interactive/);
+  assert.match(doc('messages.md'), /invalid_interactive/);
+  assert.match(doc('webhooks.md'), /### Taps: buttons, list rows and template quick replies/);
+  assert.match(doc('webhooks.md'), /template_button/);
+  assert.match(doc('webhooks.md'), /contextMessageId/);
+  assert.match(doc('rest-api.md'), /send-interactive/);
+  assert.match(doc('mcp.md'), /gambot_send_buttons/);
+  assert.ok(doc('errors.md').includes('`invalid_interactive`'), 'errors.md must list invalid_interactive');
+  assert.match(readFileSync(new URL('../skills/gambot-whatsapp/SKILL.md', import.meta.url), 'utf8'), /gambot_send_buttons/);
+  assert.match(readFileSync(new URL('../README.md', import.meta.url), 'utf8'), /gambot_send_buttons/);
+});
+
+test('interactive messages: a rejected definition (400 invalid_interactive) is recoverable and keeps data.limits; a closed window still points at the template', () => {
+  const bad = buildAgentError(new GambotApiError(400, 'The interactive message is not valid: button title "x" is longer than 20 characters.', 'invalid_interactive', 'VALIDATION_ERROR',
+    { limits: { buttons: { maxButtons: 3, maxTitleLength: 20 } } }));
+  assert.equal(bad.error_code, 'VALIDATION_ERROR');
+  assert.equal(bad.can_recover, true);
+  assert.equal(bad.data.limits.buttons.maxTitleLength, 20);
+  assert.match(String(bad.message), /longer than 20/);
+  const closed = buildAgentError(new GambotApiError(409, 'closed', 'conversation_closed', 'CONVERSATION_WINDOW_CLOSED', { windowOpen: false, requiresTemplate: true }));
+  assert.equal(closed.required_tool, 'gambot_send_template');
+  assert.equal(closed.template_required, true);
+});

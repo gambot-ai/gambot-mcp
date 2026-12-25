@@ -56,6 +56,20 @@ const CONTACT_FILTERS_DESC =
   "Example (tag + not blocked): { logic:'AND', filters:[ { filterType:'group', operator:'equals', groupValue:['יסודי'] }, { filterType:'contactField', fieldName:'chsvm', operator:'equals', value:'false' } ] }. " +
   "Invalid filters are rejected with the reason; preview the audience size with gambot_get_email_audience_preview.";
 
+// Reply buttons / list messages (POST /messages/send-interactive). The limits are WhatsApp's; the server validates STRICTLY and answers 400 invalid_interactive with the reason and data.limits, so nothing is ever cut silently.
+const OPTION_ID_DESC =
+  "Your own id for this option (max 150 characters, no line breaks, unique in the message). It comes back as interaction.id when the customer taps it, so use something your system understands ('confirm', 'order_1234_cancel'). Default: the option's position (1, 2, 3 ...).";
+const buttonOption = z.object({
+  title: z.string().describe("The button text the customer sees: ONE line, max 20 characters, unique in the message."),
+  id: z.string().optional().describe(OPTION_ID_DESC),
+});
+const listRow = z.object({
+  title: z.string().describe("The row title: ONE line, max 24 characters, unique in the list."),
+  description: z.string().optional().describe("A smaller second line under the title, max 72 characters."),
+  id: z.string().optional().describe(OPTION_ID_DESC),
+});
+const interactiveFooter = z.string().optional().describe("Small grey text under the message, max 60 characters.");
+
 // Customer fields shared by gambot_create_customer / gambot_update_customer (mirrors CustomersV1Controller.WritableFields).
 // "phone" is added separately: in the convert-* tools "phone" is the CONTACT's phone, the customer's own one is "customerPhone".
 const customerBaseFields = {
@@ -158,12 +172,101 @@ export const TOOLS: GambotTool[] = [
         from: a.from,
       }),
   },
+  {
+    name: "gambot_send_buttons",
+    title: "Send WhatsApp message with reply buttons",
+    description:
+      "Send a FREE WhatsApp message with 1-3 tap-to-answer REPLY BUTTONS to ONE recipient - no template, no Meta approval, and the text can differ on every send. " +
+      "Use it when the customer should pick one of 2-3 options with a single tap (Confirm / Reschedule / Cancel, Yes / No); for 4-10 options use gambot_send_list. " +
+      "Like free text it works ONLY inside the 24-hour customer-service window: a closed window returns 409 'conversation_closed' - do NOT retry, send an approved template with gambot_send_template instead (a template can carry its own quick-reply buttons); gambot_check_window tells you first. " +
+      "Required: to (E.164), text (the message body, max 1024 characters) and buttons (1-3, each { title (max 20 characters, unique), id? }). Give every button a stable `id` your system understands (max 150 characters; default = its position 1, 2, 3). Optional: header (a text, or an image / video / document by public https link), footer (max 60 characters). " +
+      "The message is validated STRICTLY and nothing is cut or dropped silently: a violation returns 400 invalid_interactive with the reason and data.limits - fix that field and call again (do not fall back to plain text with the options typed in, unless the user asks for it). " +
+      "THE ANSWER ARRIVES BY WEBHOOK: when the customer taps a button, the webhook registered with gambot_register_webhook gets an 'incoming_message' event with a flat `interaction` block { kind:'button_reply', id (the button's id), title, answer, contextMessageId (= the messageId returned here), from }. Branch on interaction.id and reply with gambot_send_text / gambot_send_buttons to interaction.from - a tap is a customer message, so the window is open. Without a registered webhook the tap is only readable in the chat (gambot_get_conversation_messages). Preview the event with gambot_test_webhook { interaction:'button_reply' }. " +
+      "Returns { success, data:{ messageId, deliveryConfirmed:false, interactive:{ kind, options:[{ id, title }] }, tapArrivesAs } } - accepted for sending, NOT a delivery confirmation (verify with gambot_get_message_status). Counts as one outgoing message in the API/MCP credits. Single recipient only: never loop it to reach many people (use a campaign with a template).",
+    inputSchema: {
+      to: phone,
+      text: z.string().describe("The message body (max 1024 characters)."),
+      buttons: z.array(buttonOption).min(1).max(3).describe("1-3 reply buttons, shown under the message."),
+      header: z
+        .object({
+          type: z.enum(["text", "image", "video", "document"]).optional().describe("Default 'text'."),
+          text: z.string().optional().describe("For a text header: ONE line, max 60 characters."),
+          url: z.string().optional().describe("For an image / video / document header: a public https link to the file."),
+          fileName: z.string().optional().describe("For a document header: the file name the customer sees."),
+        })
+        .optional()
+        .describe("Optional header above the message: a text (max 60 characters) or an image / video / document."),
+      footer: interactiveFooter,
+      country: z.string().optional().describe("ISO-3166 alpha-2 (e.g. 'US','IL') to internationalize a local/national number in `to`. Optional if the organization has a saved country (set at onboarding)."),
+      from: senderNumber,
+    },
+    run: (c, a) =>
+      c.post("/messages/send-interactive", {
+        to: a.to,
+        text: a.text,
+        kind: "buttons",
+        buttons: a.buttons,
+        header: a.header,
+        footer: a.footer,
+        country: a.country,
+        from: a.from,
+      }),
+  },
+  {
+    name: "gambot_send_list",
+    title: "Send WhatsApp list message (pick one option)",
+    description:
+      "Send a FREE WhatsApp LIST message to ONE recipient: a body text plus one button (listButton) that opens up to 10 selectable rows, optionally grouped in sections - no template, no Meta approval. " +
+      "Use it for a menu of 4-10 options (services, time slots, departments); for 2-3 options use gambot_send_buttons. " +
+      "Same 24-hour-window rule as gambot_send_text: a closed window returns 409 'conversation_closed' - do NOT retry, send an approved template with gambot_send_template instead. " +
+      "Required: to (E.164), text (the body, max 4096 characters) and EITHER rows (1-10, each { title (max 24 characters, unique), description? (max 72), id? }) OR sections (each { title (max 24; needed when there are several sections), rows }; at most 10 rows in total). listButton = the label of the button that opens the list (max 20 characters; default 'Choose', or its Hebrew equivalent for a Hebrew text). Give every row a stable `id` your system understands (max 150 characters; default = its position 1, 2, 3 across the whole list). Optional: header (a text, max 60 characters), footer (max 60). " +
+      "The message is validated STRICTLY and nothing is cut silently: a violation returns 400 invalid_interactive with the reason and data.limits - fix that field and call again. " +
+      "THE ANSWER ARRIVES BY WEBHOOK: the row the customer picks reaches the webhook registered with gambot_register_webhook as an 'incoming_message' event with `interaction` { kind:'list_reply', id (the row's id), title, answer, description, contextMessageId (= the messageId returned here), from } - branch on interaction.id and answer with gambot_send_text / gambot_send_list to interaction.from. Preview with gambot_test_webhook { interaction:'list_reply' }. " +
+      "Returns { success, data:{ messageId, deliveryConfirmed:false, interactive:{ kind, options:[{ id, title }] }, tapArrivesAs } } - accepted for sending, NOT a delivery confirmation (verify with gambot_get_message_status). One outgoing message in the API/MCP credits; single recipient only.",
+    inputSchema: {
+      to: phone,
+      text: z.string().describe("The message body (max 4096 characters)."),
+      listButton: z.string().optional().describe("The label of the button that opens the list, max 20 characters (e.g. 'Choose a time'). Default: 'Choose' (Hebrew text: the Hebrew word)."),
+      rows: z.array(listRow).min(1).max(10).optional().describe("The options (1-10) for a simple list. Use this OR sections."),
+      sections: z
+        .array(
+          z.object({
+            title: z.string().optional().describe("The section title, max 24 characters. Required on every section when there are several."),
+            rows: z.array(listRow).min(1).max(10).describe("The section's rows."),
+          })
+        )
+        .min(1)
+        .max(10)
+        .optional()
+        .describe("Group the options in titled sections instead of `rows`. At most 10 rows in total across all sections."),
+      header: z
+        .object({ text: z.string().describe("ONE line, max 60 characters.") })
+        .optional()
+        .describe("Optional text header above the message (a list message supports a text header only)."),
+      footer: interactiveFooter,
+      country: z.string().optional().describe("ISO-3166 alpha-2 (e.g. 'US','IL') to internationalize a local/national number in `to`. Optional if the organization has a saved country (set at onboarding)."),
+      from: senderNumber,
+    },
+    run: (c, a) =>
+      c.post("/messages/send-interactive", {
+        to: a.to,
+        text: a.text,
+        kind: "list",
+        listButton: a.listButton,
+        rows: a.rows,
+        sections: a.sections,
+        header: a.header,
+        footer: a.footer,
+        country: a.country,
+        from: a.from,
+      }),
+  },
 
   {
     name: "gambot_get_message_status",
     title: "Get WhatsApp message delivery status",
     description:
-      "Check whether a message you sent was delivered. Pass the messageId returned by gambot_send_text / gambot_send_template (or per recipient from a campaign send) and, for a fast exact lookup, the recipient's phone. " +
+      "Check whether a message you sent was delivered. Pass the messageId returned by gambot_send_text / gambot_send_template / gambot_send_buttons / gambot_send_list (or per recipient from a campaign send) and, for a fast exact lookup, the recipient's phone. " +
       "Returns { messageId, phone, status (sent|delivered|read|failed), time, errorMessage? }. Use it as the final step of 'send a first test message' and whenever a user says 'I don't see the message arrived'. " +
       "WHY it failed: when status=failed (or an error is present) the response carries `failureInfo` { metaCode, summary, retryable, whatToDo, marketingRelated, serviceAlternative? } - " +
       "a plain-language explanation of the Meta error. For marketing-limit failures (131049 / 130472 / 131050) serviceAlternative.applies=true means the template is MARKETING: " +
@@ -208,7 +311,8 @@ export const TOOLS: GambotTool[] = [
       "Read the full message HISTORY (content) of ONE conversation, identified by the contact's phone, newest-first and " +
       "paginated with before/after cursors. Use this to see everything said with a specific customer. For just the LIST of " +
       "conversations/contacts (no content) use gambot_list_conversations; for message content across ALL conversations in a " +
-      "period use gambot_analytics_transcript.",
+      "period use gambot_analytics_transcript. A message that carried buttons / a list (gambot_send_buttons / gambot_send_list, a bot step, the AI agent) has an `interactive` field { kind, options:[{ id, title }] }; " +
+      "the customer's tap on it is the next incoming message, whose text is the option's title.",
     inputSchema: {
       phone,
       pageSize: z.number().int().max(200).optional(),
@@ -3833,7 +3937,7 @@ export const TOOLS: GambotTool[] = [
     title: "Get free-trial limits",
     description:
       "What the FREE TRIAL includes, in one place (public - works without a token; the numbers come live from Gambot, never from memory): the trial length, every lifetime limit of the whole trial (AI bot replies, new bot conversations, " +
-      "WhatsApp broadcast messages, marketing e-mails, API/MCP credits), HOW API/MCP credits are counted (MESSAGES only: 1 per message sent, 0.25 per incoming message forwarded to the customer's webhook, 1 per campaign recipient; reading data and configuring - AI settings, bots, templates - is free), " +
+      "WhatsApp broadcast messages, marketing e-mails, API/MCP credits), HOW API/MCP credits are counted (MESSAGES only: 1 per message sent, 0.25 per message forwarded to the customer's webhook - an incoming message, or one sent from the WhatsApp Business app - 1 per campaign recipient; reading data and configuring - AI settings, bots, templates - is free), " +
       "what happens when a limit is reached (HTTP 402 TRIAL_API_CREDITS_EXHAUSTED for the API/MCP) and what lifts ALL the limits at once (saving a card + starting the paid plan). " +
       "Call it when the customer asks what the trial includes or before you promise anything about limits, and tell them data.summary (en/he) - never invent other numbers or say 'unlimited'. gambot_create_trial_account returns the same object as trialLimits. " +
       "Returns { trialDays, cardRequired, limits:[{ key, limit, unit, atLimit, noticeAt? }], apiCredits, liftedBy, notIncluded, summary, agentGuidance }.",
@@ -4032,10 +4136,14 @@ export const TOOLS: GambotTool[] = [
       "answer with gambot_send_social_message using message.chatKey (inside Meta's 24 h window). Do NOT read these events as WhatsApp ones (no meta_obj.entry[].changes). Comments are not forwarded. Provide the destination `url` (https recommended); optionally an `authHeader` " +
       "we send verbatim as the Authorization header on every call, and `events` toggles to choose which event types to receive (all on by default). " +
       "This is the programmatic equivalent of Settings → Event Forwarding, so it also shows up in the console. " +
+      "COST (API/MCP credits): every MESSAGE forwarded to your URL counts a quarter credit (4 = 1 credit), once per message and only after your URL answered 2xx - an incoming message (`incomingMessage` switch) and a message sent from the WhatsApp Business app (smb_message_echoes, `other` switch; edits and deletions are free). Statuses, templates, contact changes and history are free. Turn the switch off to stop receiving (and counting) them. " +
       "With one WhatsApp number, omit `from` — this URL is the organization default. With more than one number, pass `from` (the phone, e.g. 97250…) to give THAT number its own URL and event switches; call it once per number. Numbers without their own URL keep this organization default. Business events are not per number: they stay on the organization webhook (register once without `from`, or pass `subscribe` together with `from`). " +
       "BUSINESS EVENTS (opt-in, off by default): pass `subscribe` (e.g. ['signature.signed','form.submitted','payment.succeeded','invoice.issued','document.submitted']) to ALSO receive those events at the same URL. " +
       "They arrive as { type, event, eventId, organization, receivedAt, data:{...} } (no meta_obj); use X-Gambot-Message-Id / eventId to de-duplicate. Omit `subscribe` to keep the current subscription. " +
-      "After registering, verify it with gambot_test_webhook (pass event to preview a business event's payload). To stop delivery use gambot_delete_webhook.",
+      "TAPS ON BUTTONS / LISTS (how an integration receives the customer's ANSWER): when a customer taps a reply button or a list row (a message sent with gambot_send_buttons / gambot_send_list, a bot or the AI agent) or a quick-reply button of a template, the SAME 'incoming_message' event (same `incomingMessage` switch, same quarter credit) carries a flat `interaction` block next to meta_obj: " +
+      "{ kind: 'button_reply' | 'list_reply' | 'template_button', id (the id you gave that option; for a template button its payload, or its text when it has none), title, answer (= title: what the customer chose), description (list rows), contextMessageId (the message that was tapped = the messageId its send returned), messageId (the customer's reply), from (the customer's phone), phoneNumberId }. " +
+      "Branch on interaction.id (and contextMessageId to know WHICH message), then answer with gambot_send_text / gambot_send_buttons / gambot_send_list to interaction.from - the HTTP response of your webhook is NOT sent to the customer, the answer is a separate send. meta_obj keeps Meta's raw payload (there our button ids carry a 'gbi:' prefix). Several taps in one event (rare) are also listed in `interactions`. " +
+      "After registering, verify it with gambot_test_webhook (pass event to preview a business event's payload, interaction to preview a tap). To stop delivery use gambot_delete_webhook.",
     inputSchema: {
       url: z.string().describe("Destination URL that will receive POSTs, e.g. https://your-server.com/webhook"),
       subscribe: z
@@ -4045,10 +4153,10 @@ export const TOOLS: GambotTool[] = [
       authHeader: z.string().optional().describe("Optional value sent verbatim as the Authorization header on every call (e.g. 'Bearer my-secret')."),
       events: z
         .object({
-          incomingMessage: z.boolean().optional().describe("Forward incoming messages (default true): WhatsApp, and Instagram / Messenger DMs (channel field)."),
+          incomingMessage: z.boolean().optional().describe("Forward incoming messages (default true): WhatsApp, and Instagram / Messenger DMs (channel field). A forwarded message counts a quarter API/MCP credit."),
           messageStatus: z.boolean().optional().describe("Forward message status: sent/delivered/read/failed (default true)."),
           templateStatus: z.boolean().optional().describe("Forward template change/approval updates (default true)."),
-          other: z.boolean().optional().describe("Forward every other Meta event (default true): messages sent from the WhatsApp Business app (smb_message_echoes), contact add/rename/remove in the app (smb_app_state_sync), chat-history import (history), account_update, ..."),
+          other: z.boolean().optional().describe("Forward every other Meta event (default true): messages sent from the WhatsApp Business app (smb_message_echoes - each forwarded message counts a quarter API/MCP credit), contact add/rename/remove in the app (smb_app_state_sync), chat-history import (history), account_update, ..."),
         })
         .optional()
         .describe("Which event types to forward. Omit to receive everything."),
@@ -4077,7 +4185,8 @@ export const TOOLS: GambotTool[] = [
     title: "Send a test webhook event",
     description:
       "Fire a synthetic sample 'incoming_message' envelope (flagged test:true) at the registered webhook URL — or at an override `url` passed here — and return the delivery result: { delivered, statusCode, durationMs, responsePreview }. " +
-      "Use this to confirm your endpoint actually receives Gambot's calls. Pass channel='instagram' or 'messenger' to receive a sample DM instead (its real shape: channel, message.chatKey, meta_obj.entry[].messaging[]). The attempt is recorded in the delivery log.",
+      "Use this to confirm your endpoint actually receives Gambot's calls. Pass channel='instagram' or 'messenger' to receive a sample DM instead (its real shape: channel, message.chatKey, meta_obj.entry[].messaging[]). " +
+      "Pass interaction='button_reply' | 'list_reply' | 'template_button' to receive a sample TAP - a customer pressing a reply button, choosing a list row or pressing a quick-reply button of a template - in its real shape, with the normalized `interaction` block (kind, id, title, answer, contextMessageId, from) the live event carries. The attempt is recorded in the delivery log.",
     inputSchema: {
       url: z.string().optional().describe("Optional override URL to test instead of the registered one (lets you test before registering)."),
       authHeader: z.string().optional().describe("Optional Authorization header to send with the override URL test."),
@@ -4089,9 +4198,21 @@ export const TOOLS: GambotTool[] = [
         .enum(["signature.signed", "document.submitted", "form.submitted", "payment.succeeded", "invoice.issued"])
         .optional()
         .describe("Send a sample of this BUSINESS event (its real payload shape, test:true) instead of the default incoming_message sample."),
+      interaction: z
+        .enum(["button_reply", "list_reply", "template_button"])
+        .optional()
+        .describe("Send a sample TAP instead of the default text message: button_reply = the customer pressed a reply button, list_reply = chose a list row, template_button = pressed a quick-reply button of a template. The envelope carries the `interaction` block."),
       from: senderNumber,
     },
-    run: (c, a) => c.post("/webhooks/test", { url: a.url, authHeader: a.authHeader, event: a.event, channel: a.channel, ...(a.from ? { from: a.from } : {}) }),
+    run: (c, a) =>
+      c.post("/webhooks/test", {
+        url: a.url,
+        authHeader: a.authHeader,
+        event: a.event,
+        channel: a.channel,
+        interaction: a.interaction,
+        ...(a.from ? { from: a.from } : {}),
+      }),
   },
 
   // ── Connections (connected integrations) ────────────────────────────────────

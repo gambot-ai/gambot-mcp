@@ -6,7 +6,7 @@
 Need to message a person
  ├─ Do you know their number in E.164 digits?  No → ask the user. Never guess.
  ├─ Check the window: GET /conversations/{phone}/window   (MCP: gambot_check_window)
- │    ├─ windowOpen = true  → free text allowed (send-text) or a template
+ │    ├─ windowOpen = true  → free text allowed (send-text), buttons / a list (send-interactive) or a template
  │    └─ windowOpen = false → you MUST send an approved template (send-template)
  └─ Send, keep the messageId, then confirm: GET /messages/{messageId}/status
 ```
@@ -38,8 +38,30 @@ MCP sequence: `gambot_check_window` → `gambot_send_text` or `gambot_send_templ
 { "to": "12025550123", "templateId": "order_update_0626", "variables": ["Dana", "#1234"] }
 ```
 - `templateId` is the template id or name from `GET /templates`, and it must be `APPROVED`.
+- A template can carry **quick-reply buttons**; a tap on one reaches your webhook as `incoming_message` with an `interaction` block (`kind: "template_button"`) → [webhooks.md](webhooks.md#taps-buttons-list-rows-and-template-quick-replies).
 - `variables` fill `{{1}}`, `{{2}}` … in order. Fetch them with `GET /templates/{id}/variables` and ask the user for any value you do not have. Wrong count → `MISSING_TEMPLATE_VARIABLES`.
 - Template with a **DOCUMENT / IMAGE / VIDEO header** (e.g. an invoice PDF): add `"headerMediaUrl": "https://…"` (a public https link to THIS recipient's file) and, for documents, `"headerFilename": "invoice-1234.pdf"`. The header type is taken from the template. Without `headerMediaUrl` every recipient gets the template's sample file. A template with no media header → `no_media_header`; a non-https link → `invalid_header_media_url`.
+
+## Buttons and lists (free, no template)
+
+`POST /messages/send-interactive` (MCP: `gambot_send_buttons` / `gambot_send_list`) sends a normal, non-template message the customer answers with one tap. No Meta approval, and the text can change on every send. Like free text it works **only inside the 24-hour window**: a closed window is `409 conversation_closed` → send a template instead (a template can carry its own quick-reply buttons).
+
+Reply buttons (1–3):
+```json
+{ "to": "12025550123", "text": "Your appointment is tomorrow at 10:00.",
+  "buttons": [ { "id": "confirm", "title": "Confirm" }, { "id": "reschedule", "title": "Reschedule" }, { "id": "cancel", "title": "Cancel" } ] }
+```
+A list (1–10 rows, opened from one button; `sections` groups the rows):
+```json
+{ "to": "12025550123", "text": "Which service do you need?", "listButton": "Choose",
+  "rows": [ { "id": "cut", "title": "Haircut", "description": "30 min" }, { "id": "color", "title": "Colour", "description": "90 min" } ] }
+```
+- The fields pick the kind: `buttons` → reply buttons; `rows` / `sections` (+ `listButton`, the label of the button that opens the list) → a list. Optional: `kind` (`buttons` | `list`), `header` (a text, or on buttons only `{ "type": "image" | "video" | "document", "url", "fileName"? }`), `footer`, `from`, `country`.
+- **`id`** is optional and yours (max 150 characters, no line breaks, unique in the message). It comes back as `interaction.id` when the customer taps. Default: the option's position (`"1"`, `"2"`, … across the whole list).
+- **Limits are strict, and nothing is cut silently:** ≤ 3 buttons, ≤ 10 rows; button title ≤ 20 characters, row title ≤ 24, row description ≤ 72, list-button label ≤ 20, section title ≤ 24; body ≤ 1024 (buttons) / 4096 (list); header text and footer ≤ 60; titles and ids unique. A violation is `400 invalid_interactive` with the reason and `data.limits`: fix that field and call again.
+- Returns `data.messageId` and `deliveryConfirmed:false` like `send-text`, plus `data.interactive` (`kind`, `options[{ id, title }]`) and `data.tapArrivesAs`. It counts as one outgoing message in the API credits.
+- **The customer's answer arrives through the webhook** as `incoming_message` with an `interaction` block (`kind`, `id`, `title`, `contextMessageId` = the `messageId` returned here, `from`) → [webhooks.md](webhooks.md#taps-buttons-list-rows-and-template-quick-replies). The HTTP response of your webhook is not sent to the customer: answer with another send to `interaction.from`.
+- `GET /conversations/{phone}/messages` shows the sent message with its `interactive` options; the tap is the customer's next message (its text is the option's title).
 
 ## Delivery status
 

@@ -68,6 +68,7 @@ Client UIs change; if a path above has moved, check that client's current MCP do
 | Where am I / what next? | `gambot_setup_whatsapp_integration` |
 | Is free text allowed now? | `gambot_check_window` |
 | Send text (window open) | `gambot_send_text` |
+| Let the customer pick with one tap (window open; free, no template): 1–3 reply buttons / a list of up to 10 rows | `gambot_send_buttons` / `gambot_send_list`. The tap comes back through the webhook as `incoming_message` with an `interaction` block ([webhooks.md](webhooks.md)); answer with another send to `interaction.from` |
 | Send template | `gambot_list_templates` → `gambot_get_template_variables` → `gambot_send_template` |
 | Did it arrive? | `gambot_get_message_status` |
 | Read a chat | `gambot_get_conversation_messages` |
@@ -76,7 +77,7 @@ Client UIs change; if a path above has moved, check that client's current MCP do
 | Download an image / file / voice note from a message or webhook | `gambot_get_media_url` (`mediaId`, or `metaMediaId` + `from`) |
 | Which WhatsApp number to use | `gambot_list_numbers` first. `needsSenderChoice` → pass `from` (the phone, e.g. 97250…) on every send, campaign and bot. `chooseNumberForTemplates` → also on `gambot_create_template` and `gambot_upload_template_media`. One number: omit `from` |
 | Create a template | `gambot_template_category_guide` → `gambot_create_template` (a sample `example` for every `{{n}}` variable, or Meta rejects it) → `gambot_get_template` (Meta's verdict; a rejection explains what to fix) |
-| Webhooks | `gambot_register_webhook`, `gambot_get_webhook`, `gambot_test_webhook` |
+| Webhooks | `gambot_register_webhook`, `gambot_get_webhook`, `gambot_test_webhook` (`interaction` sends a sample tap on a button / list row / template button) |
 | Many recipients | `gambot_send_campaign` (confirm with the user first) |
 | Account creation | `gambot_check_organization`, `gambot_create_trial_account`, `gambot_get_onboarding_status`, `gambot_get_trial_limits` (what the free trial includes - public), `gambot_get_payment_methods_guide` (the Gambot + Meta payment methods, where to add each, video - public) |
 

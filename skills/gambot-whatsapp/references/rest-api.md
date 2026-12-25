@@ -24,6 +24,7 @@ Error (branch on `code`, not on prose):
 |---|---|---|
 | `POST /messages/send-text` | `messages:send` | Free text. Only inside the 24-hour window. Body: `{ "to", "text", "from"? }` |
 | `POST /messages/send-template` | `messages:send` | Approved template. Body: `{ "to", "templateId", "variables"?: [], "buttonVariables"?, "headerMediaUrl"?, "headerFilename"?, "from"? }` (`headerMediaUrl` = public https link to this recipient's PDF / image / video for a template with a media header) |
+| `POST /messages/send-interactive` | `messages:send` | Free message the customer answers with one tap, no template. Only inside the 24-hour window. Body: `{ "to", "text", "buttons": [{ "id"?, "title" }] (1–3) \| "rows" / "sections" + "listButton"? (a list, 1–10 rows), "header"?, "footer"?, "from"? }`. Strict WhatsApp limits: a violation is `400 invalid_interactive` with the reason and `data.limits`. The tap arrives at your webhook as `incoming_message` with an `interaction` block ([webhooks.md](webhooks.md)) |
 | `GET /messages/{messageId}/status?phone=` | `conversations:read` | Delivery status: sent / delivered / read / failed |
 | `GET /conversations/{phone}/window` | `conversations:read` | Is the 24-hour window open? Returns `windowOpen`, `canSendFreeText`, `requiresTemplate`, `recommendation` |
 | `GET /conversations/{phone}/messages` | `conversations:read` | Message history for a contact (media messages carry `mediaId` + an authenticated `mediaUrl`) |
@@ -51,7 +52,7 @@ Error (branch on `code`, not on prose):
 | `POST /webhooks/forward` | `webhooks:write` | Register your endpoint for incoming messages / statuses |
 | `GET /webhooks/forward` | `webhooks:read` or `write` | Current webhook settings |
 | `DELETE /webhooks/forward` | `webhooks:write` | Disable forwarding |
-| `POST /webhooks/test` | `webhooks:write` | Send a test event to the registered (or given) URL |
+| `POST /webhooks/test` | `webhooks:write` | Send a test event to the registered (or given) URL. Optional `{ "interaction": "button_reply" \| "list_reply" \| "template_button" }` sends a sample tap |
 
 The API also covers contacts, leads, customers, cases, tasks, notes, quotes (including the quote settings: `GET` / `PATCH /quotes/settings`), invoices and accounting documents (including the invoice settings: `GET` / `PATCH /invoices/settings`), campaigns, bots and analytics; see the full reference.
 
@@ -80,4 +81,9 @@ curl -s -X POST "https://api.gambot.co.il/api/v1/messages/send-text" \
 curl -s -X POST "https://api.gambot.co.il/api/v1/messages/send-template" \
   -H "Authorization: Bearer $GAMBOT_TOKEN" -H "Content-Type: application/json" \
   -d '{"to":"12025550123","templateId":"hello_world_0626","variables":["Dana"]}'
+
+# 2c. Window open → let the customer answer with one tap (buttons; the tap arrives at your webhook)
+curl -s -X POST "https://api.gambot.co.il/api/v1/messages/send-interactive" \
+  -H "Authorization: Bearer $GAMBOT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"to":"12025550123","text":"Your appointment is tomorrow at 10:00.","buttons":[{"id":"confirm","title":"Confirm"},{"id":"cancel","title":"Cancel"}]}'
 ```

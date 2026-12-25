@@ -46,6 +46,8 @@ For WhatsApp **Coexistence** numbers (a number that is also used in the WhatsApp
 
 Any other Meta event is forwarded too, with `type` = Meta's `field` name. All of the above follow the `events.other` switch (default `true`); with `other: false` you will not receive them.
 
+**Cost (API/MCP credits).** Every *message* forwarded to your URL counts a quarter credit (4 messages = 1 credit), once per message and only after your URL answered 2xx: an `incoming_message` and an `smb_message_echoes` message (an edit or a deletion is free). Statuses, templates, contact changes and history are free. Credits are measured in the organization's billing cycle (charge day to charge day); what is beyond the plan's quota is billed on the charge that closes the cycle — a whole credit as a whole credit, a quarter as a quarter.
+
 ### Instagram and Messenger direct messages
 
 The same `incoming_message` event (same `incomingMessage` switch) also carries an incoming **Instagram / Messenger DM**. Check the top-level `channel` first: it is `"instagram"` or `"messenger"` on a DM and absent on WhatsApp events, and a DM has no `entry[].changes` in `meta_obj`.
@@ -75,6 +77,45 @@ The same `incoming_message` event (same `incomingMessage` switch) also carries a
 - Test it: `POST /webhooks/test` with `{ "channel": "instagram" }` (or `"messenger"`; MCP `gambot_test_webhook` `channel`) sends a sample DM flagged `test: true`.
 
 Inside `meta_obj` is the standard Meta WhatsApp payload (`entry[].changes[].value`): inbound messages are in `value.messages[]` (with `from`, `id`, `type`, `text.body`), delivery updates in `value.statuses[]` (with `id`, `status`, `recipient_id`). Inspect a real event from `POST /webhooks/test` or your logs before relying on a field.
+
+### Taps: buttons, list rows and template quick replies
+
+When a customer taps a **reply button** or chooses a **list row** of a message you sent with `POST /messages/send-interactive` (or that a bot or the AI agent sent), or presses a **quick-reply button of a template**, you get the usual `incoming_message` event (same `incomingMessage` switch, same quarter credit) with a flat `interaction` block next to `meta_obj`, so you do not have to parse Meta's three different shapes:
+
+```json
+{
+  "type": "incoming_message",
+  "event": "incoming_message",
+  "organization": "your-org",
+  "receivedAt": "2026-07-01T09:00:00Z",
+  "interaction": {
+    "kind": "button_reply",
+    "id": "confirm",
+    "title": "Confirm",
+    "answer": "Confirm",
+    "messageId": "wamid.HBg…",
+    "from": "12025550123",
+    "contextMessageId": "wamid.HBg…",
+    "phoneNumberId": "109876543210987"
+  },
+  "meta_obj": { "…": "Meta's original payload (here the button id is \"gbi:confirm\")" }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `button_reply` (a reply button), `list_reply` (a list row) or `template_button` (a quick-reply button of a template) |
+| `id` | The id **you** gave that option in `send-interactive` (its position `"1"`, `"2"`, … when you gave none). For a template button: its payload, or its text when the template set none |
+| `title` / `answer` | What the customer chose (the same text; `answer` is there so a language model reads it as the answer) |
+| `description` | The row's description (list rows only) |
+| `contextMessageId` | The message that was tapped = the `messageId` returned when you sent it. This is how you know **which** question was answered |
+| `messageId` / `from` / `phoneNumberId` | The customer's reply message, the customer's phone, and the business number that received it |
+
+- Something the customer **types** instead of tapping arrives as a normal text message, without `interaction`.
+- Several taps in one event (not seen in practice): `interaction` is the first, `interactions` lists all of them.
+- `meta_obj` is untouched: Meta's raw shape (`interactive.button_reply` / `interactive.list_reply` / `button`). There, the ids of options we sent carry the prefix `gbi:`; `interaction.id` has it removed.
+- **The answer to the customer is a separate send.** The HTTP response of your webhook is not delivered to them: call `POST /messages/send-text` (or `send-interactive`) with `to` = `interaction.from`. The tap is a message from the customer, so the 24-hour window is open.
+- Test it: `POST /webhooks/test` with `{ "interaction": "button_reply" }` (or `"list_reply"` / `"template_button"`; MCP `gambot_test_webhook` `interaction`) sends a sample tap flagged `test: true`.
 
 ## Media (images, video, audio, documents, stickers)
 
@@ -118,6 +159,6 @@ Download the file with a `GET` to `downloadUrl` using **the same Gambot API toke
 
 ## Replying
 
-An inbound message opens the 24-hour window for that contact, so you can answer with free text via `POST /messages/send-text` right away.
+An inbound message opens the 24-hour window for that contact, so you can answer with free text via `POST /messages/send-text` right away, or offer the next choice with buttons / a list via `POST /messages/send-interactive`.
 
 Ready-made receivers (Node/Express, Next.js route handler, Laravel, Python/Flask): [examples.md](examples.md).

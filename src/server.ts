@@ -4,7 +4,7 @@ import { TOOLS, PUBLIC_ONBOARDING_TOOLS } from "./tools.js";
 import { recordToolCall } from "./metrics.js";
 
 /** Keep in sync with package.json (checked by test/recovery.test.js). */
-export const SERVER_VERSION = "1.21.0";
+export const SERVER_VERSION = "1.22.0";
 
 /**
  * Build an MCP server instance wired to a specific {@link GambotClient}.
@@ -33,6 +33,11 @@ MESSAGING ONE PERSON (single recipient):
 - CREATING A TEMPLATE (gambot_create_template): SERVICE FIRST. Nobody can know in advance how Meta will classify a template (it decides by content, at approval or later, and re-labels ~4 in 10 'service' templates as MARKETING). So unless the message is clearly promotional (offer, discount, win-back, invitation), write it around the customer's own request / order / appointment / document / payment and create it as category UTILITY: if Meta approves it as service it is cheaper and not subject to the marketing limit (errors 131049 / 130472); if Meta re-labels it, it simply continues as marketing. Never dress a promotion up as service text. After creating, check the real category with gambot_get_template ('category', 'categoryUpdatedByMeta') and tell the user what Meta decided. Rules and examples: gambot_template_category_guide.
 - TEMPLATE VARIABLES NEED SAMPLES: EVERY {{n}} variable in the BODY (and in a URL button's url) must come with a sample value in 'example' (BODY: example.body_text [["Dana","10:30"]]; URL button: example ["https://x.co/t/ABC123"]). Without samples Meta rejects the template within seconds (INVALID_FORMAT 'missing text samples') and it can never be sent, so Gambot refuses the call with 400 missing_examples. Creating only SUBMITS the template (PENDING): check Meta's verdict with gambot_get_template (APPROVED / REJECTED). If it is REJECTED read reason, rejectionDetail and rejectionRecommendation (Meta's own words), fix it and create it again under a NEW name. All of Meta's format rules and limits: gambot_template_category_guide → metaTemplateRules.
 - NEVER loop gambot_send_text / gambot_send_template to reach many people — use a broadcast (below).
+
+BUTTONS / LIST ("let the customer choose", "send options", "a menu", "confirm / cancel buttons") AND THE CUSTOMER'S ANSWER:
+- gambot_send_buttons (2-3 options, one tap) and gambot_send_list (4-10 options, opened from one button) send a FREE message - no template, no Meta approval - but, like free text, ONLY inside the 24-hour window (closed = 409 'conversation_closed' → gambot_send_template; a template can carry its own quick-reply buttons). One recipient per call; never loop.
+- The limits are WhatsApp's and are enforced strictly, nothing is cut silently: button title max 20 characters, list row title max 24 (description 72, list-button label 20), body max 1024 for buttons / 4096 for a list, header and footer max 60. A violation is a 400 invalid_interactive with the reason and data.limits: fix that field and call again.
+- Give every option a stable 'id' your system understands (default: its position). THE ANSWER ARRIVES BY WEBHOOK: with a webhook registered (gambot_register_webhook) a tap on a reply button, a list row or a quick-reply button of a template arrives as the usual 'incoming_message' event plus a flat 'interaction' block { kind: button_reply | list_reply | template_button, id, title, answer, contextMessageId (the message that was tapped = the messageId its send returned), from }. Branch on interaction.id and answer with gambot_send_text / gambot_send_buttons to interaction.from (a tap is a customer message, so the window is open). The HTTP response of the webhook is NOT sent to the customer. Preview the event with gambot_test_webhook { interaction: 'button_reply' | 'list_reply' | 'template_button' }.
 
 INSTAGRAM + FACEBOOK MESSENGER DMs (direct messages; comments are NOT available through the API):
 - These chats have NO phone number: each one is a chatKey (ms_ig_… = Instagram, ms_fb_… = Messenger). Never use gambot_send_text / gambot_check_window / gambot_send_template for them.
@@ -570,7 +575,7 @@ const RECOVERY: Record<string, { tool?: string; reason: string; humanOnly?: bool
   API_CREDITS_LIMIT_REACHED: {
     humanOnly: true,
     reason:
-      "This month's included API/MCP credits are used and the monthly overage limit was reached, so every call that sends a message or a campaign is refused until next month; reading data and changing settings still work. Do NOT retry. " +
+      "This billing cycle's included API/MCP credits are used and the overage limit of one cycle was reached, so every call that sends a message or a campaign is refused until the next billing cycle starts; reading data and changing settings still work. Do NOT retry. " +
       "A payment method does not lift this limit: tell the user to upgrade the plan or contact Gambot support (data.supportWhatsApp / data.supportEmail).",
   },
   RATE_LIMITED: {
